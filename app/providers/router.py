@@ -39,5 +39,10 @@ class RegionRouter:
         return factory()
 
     @property
+    def payment_provider_names(self) -> set[str]:
+        """Names of the providers that hold salary accounts (only their pay-in webhooks credit anyone)."""
+        return {factory().name for factory in self._payments.values()}
+
+    @property
     def supported_countries(self) -> set[str]:
         return set(self._verification) & set(self._payments)

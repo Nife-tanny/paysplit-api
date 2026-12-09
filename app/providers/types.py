@@ -156,14 +156,46 @@ class ResolvedAccount:
 
 
 @dataclass(frozen=True)
+class VerifiedIdentity:
+    """The identity number a KYC provider verified (stage 5: needed to open the salary account).
+
+    Held in memory for one request only: PaySplit never stores or logs `number`.
+    `repr=False` keeps it out of tracebacks and debug prints.
+    """
+
+    id_type: IdentifierType
+    number: str = field(repr=False)
+
+
+@dataclass(frozen=True)
 class CollectionAccount:
     """The user's dedicated salary account (FR-07)."""
 
     provider: str
-    provider_account_id: str
+    provider_account_id: str  # the provider's own reference for the account (Flutterwave: order_ref)
     account_number: str
     account_name: str
     bank_name: str
+    reference: str  # OUR reference sent at creation; pay-ins into the account carry it back
+
+
+class PayinStatus(StrEnum):
+    PENDING = "pending"
+    SUCCESS = "success"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class PayinResult:
+    """The provider's authoritative answer about one incoming payment (from its verify API)."""
+
+    provider: str
+    provider_transaction_id: str  # unique per payment at the provider: our duplicate guard
+    reference: str | None  # the tx_ref: a salary account reference or an admin pay-in reference
+    amount: Money
+    fee_kobo: int  # what the provider kept as its fee (0 if unknown)
+    status: PayinStatus
+    provider_status: str
 
 
 @dataclass(frozen=True)

@@ -7,23 +7,32 @@ Every request: verify the signature on the raw body (401 if wrong), turn the
 payload into a normalized WebhookEvent, then:
 - KYC events (stage 3): recorded once in webhook_events (duplicates are answered
   200 "duplicate" and change nothing) and applied to the user's verification.
-- Payment events: still a probe until stage 5 (salary pay-in) and stage 7 (transfers).
+- Pay-in events (stage 5): the payment is re-read from the provider's verify API (the
+  webhook body is never trusted for amounts), then credited exactly once. If the provider
+  can't be reached we answer 503, so the provider retries later.
+- Transfer events: stage 7.
 
 We answer 200 for events we deliberately ignore (unknown session, stale event),
 because a non-2xx answer only makes the provider retry something we will never use.
 The payload itself is never logged: it can contain names and dates of birth.
 """
 
-from fastapi import APIRouter, HTTPException, Request
+from collections.abc import Callable
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import DbSession
 from app.core.errors import ErrorResponse
 from app.core.logging import get_logger
-from app.providers.registry import get_webhook_provider
-from app.providers.types import InvalidWebhookSignature, WebhookEventType, WebhookNotConfigured
-from app.services import kyc
+from app.providers.payments import PaymentProvider
+from app.providers.registry import get_payment_router, get_webhook_lookup
+from app.providers.router import RegionRouter
+from app.providers.types import InvalidWebhookSignature, ProviderError, WebhookEventType, WebhookNotConfigured
+from app.providers.verification import VerificationProvider
+from app.services import kyc, payins
 
 router = APIRouter(prefix="/webhooks", tags=["Webhooks"])
 logger = get_logger(__name__)
@@ -45,10 +54,16 @@ _RECORDED_TYPES = (WebhookEventType.KYC_UPDATED, WebhookEventType.IGNORED)
     "/{provider}",
     response_model=WebhookAck,
     responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
-    summary="Receive a signed provider webhook (paystack, didit)",
+    summary="Receive a signed provider webhook (flutterwave, didit, paystack)",
 )
-async def receive_webhook(provider: str, request: Request, db: DbSession) -> WebhookAck:
-    adapter = get_webhook_provider(provider)
+async def receive_webhook(
+    provider: str,
+    request: Request,
+    db: DbSession,
+    lookup: Annotated[Callable[[str], VerificationProvider | PaymentProvider | None], Depends(get_webhook_lookup)],
+    payment_router: Annotated[RegionRouter, Depends(get_payment_router)],
+) -> WebhookAck:
+    adapter = lookup(provider)
     if adapter is None:
         raise HTTPException(status_code=404, detail="Unknown webhook provider.")
     # The RAW bytes must be used for the signature check: parsing and re-encoding
@@ -64,7 +79,13 @@ async def receive_webhook(provider: str, request: Request, db: DbSession) -> Web
         raise HTTPException(status_code=503, detail="Webhook receiver is not configured.") from exc
 
     outcome = None
-    if event.type in _RECORDED_TYPES:
+    if event.type is WebhookEventType.PAYIN_CONFIRMED and isinstance(adapter, PaymentProvider):
+        # Only the provider that holds our salary accounts can credit salary (not Paystack's probe).
+        if adapter.name in payment_router.payment_provider_names:
+            outcome = await _handle_payin(adapter, event, db)
+        else:
+            outcome = "ignored_not_payin_provider"
+    elif event.type in _RECORDED_TYPES:
         result = await run_in_threadpool(kyc.handle_webhook_event, db, event)
         outcome = result.outcome
     logger.info(
@@ -76,3 +97,16 @@ async def receive_webhook(provider: str, request: Request, db: DbSession) -> Web
         outcome=outcome,
     )
     return WebhookAck(received=True, outcome=outcome)
+
+
+async def _handle_payin(adapter: PaymentProvider, event, db: DbSession) -> str:  # noqa: ANN001
+    transaction_id = event.data.get("transaction_id")
+    if not transaction_id:
+        return "ignored_no_transaction_id"
+    try:
+        # Never trust the webhook body for money: ask the provider what really happened.
+        result = await adapter.verify_payin(str(transaction_id))
+    except ProviderError as exc:
+        logger.warning("payin_verify_failed", provider=event.provider, reason=str(exc))
+        raise HTTPException(status_code=503, detail="Could not verify the payment yet; please retry.") from exc
+    return (await run_in_threadpool(payins.handle_webhook, db, event, result)).outcome

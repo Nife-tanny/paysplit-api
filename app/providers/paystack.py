@@ -25,6 +25,8 @@ from app.providers.types import (
     Bank,
     CollectionAccount,
     InvalidWebhookSignature,
+    Money,
+    PayinResult,
     ResolvedAccount,
     TransferRequest,
     TransferResult,
@@ -53,10 +55,18 @@ class PaystackPaymentProvider(PaymentProvider):
     def __init__(self, secret_key: SecretStr | None = None) -> None:
         self._secret_key = secret_key
 
-    async def create_collection_account(
-        self, user_reference: str, first_name: str, last_name: str, email: str, phone: str
-    ) -> CollectionAccount:
-        raise NotImplementedError("Built in stage 5")
+    async def create_collection_account(self, reference: str, **kwargs: Any) -> CollectionAccount:  # type: ignore[override]
+        # Paystack refuses dedicated accounts for this (starter) business: Flutterwave is used instead.
+        raise NotImplementedError("Paystack is not the salary account provider (see docs/decisions.md)")
+
+    async def verify_payin(self, provider_transaction_id: str) -> PayinResult:
+        raise NotImplementedError("Paystack is not the pay-in provider")
+
+    async def find_payin(self, reference: str) -> PayinResult | None:
+        raise NotImplementedError("Paystack is not the pay-in provider")
+
+    async def create_payin_charge(self, reference: str, amount: Money, email: str) -> str:
+        raise NotImplementedError("Paystack is not the pay-in provider")
 
     async def list_banks(self) -> list[Bank]:
         raise NotImplementedError("Built in stage 4")

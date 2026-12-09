@@ -4,6 +4,7 @@ Everything else asks the router for "the verification provider for NG" and
 gets back something that fits the port, without importing the adapter.
 """
 
+from collections.abc import Callable
 from functools import lru_cache
 
 from app.core.config import get_settings
@@ -33,7 +34,10 @@ def build_paystack() -> PaystackPaymentProvider:
 
 
 def build_flutterwave() -> FlutterwavePaymentProvider:
-    return FlutterwavePaymentProvider(secret_key=get_settings().flutterwave_secret_key)
+    settings = get_settings()
+    return FlutterwavePaymentProvider(
+        secret_key=settings.flutterwave_secret_key, webhook_hash=settings.flutterwave_secret_hash
+    )
 
 
 @lru_cache
@@ -69,12 +73,17 @@ def get_verification_router() -> RegionRouter:
 
 
 # Webhooks arrive per provider (each provider has its own URL), not per country.
-WEBHOOK_PROVIDERS = {"didit": build_didit, "paystack": build_paystack}
+WEBHOOK_PROVIDERS = {"didit": build_didit, "paystack": build_paystack, "flutterwave": build_flutterwave}
 
 
 def get_webhook_provider(name: str) -> VerificationProvider | PaymentProvider | None:
     factory = WEBHOOK_PROVIDERS.get(name)
     return factory() if factory else None
+
+
+def get_webhook_lookup() -> Callable[[str], VerificationProvider | PaymentProvider | None]:
+    """FastAPI dependency: how the webhook route finds an adapter. Tests swap in fakes."""
+    return get_webhook_provider
 
 
 # Email is not regional: one sender for the whole platform. Tests replace this

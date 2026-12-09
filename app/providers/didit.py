@@ -34,6 +34,7 @@ from app.providers.types import (
     KycSession,
     KycSessionState,
     ProviderError,
+    VerifiedIdentity,
     WebhookEvent,
     WebhookEventType,
     WebhookNotConfigured,
@@ -134,6 +135,39 @@ def resolve_state(didit_status: str, decision: Any) -> tuple[KycSessionState | N
     if state is KycSessionState.REJECTED:
         return classify_decline(decision)
     return state, None
+
+
+_NUMBER_KEYS = ("identification_number", "document_number", "personal_number")
+
+
+def _id_type_from(text: Any) -> IdentifierType | None:
+    value = str(text or "").lower()
+    if "bvn" in value:
+        return IdentifierType.BVN
+    if "nin" in value or "national" in value:
+        return IdentifierType.NIN
+    return None
+
+
+def extract_identity(decision: dict[str, Any]) -> VerifiedIdentity | None:
+    """Find the verified BVN/NIN in a Didit decision. Only APPROVED lookups count."""
+    expected_type = _id_type_from((decision.get("expected_details") or {}).get("identification_number_type"))
+    for lookup in _items(decision, "database_validations", "database_validation"):
+        if lookup.get("status") != "Approved":
+            continue
+        for check in lookup.get("validations") or []:
+            if not isinstance(check, dict):
+                continue
+            source = check.get("source_data") or {}
+            number = next((str(source[k]) for k in _NUMBER_KEYS if source.get(k)), None)
+            id_type = _id_type_from(check.get("service_id")) or expected_type
+            if number and id_type and number.isdigit():
+                return VerifiedIdentity(id_type=id_type, number=number)
+        screened = lookup.get("screened_data") or {}
+        number = next((str(screened[k]) for k in _NUMBER_KEYS if screened.get(k)), None)
+        if number and expected_type and number.isdigit():
+            return VerifiedIdentity(id_type=expected_type, number=number)
+    return None
 
 
 def _parse_iso(value: Any) -> datetime | None:
@@ -255,6 +289,19 @@ class DiditVerificationProvider(VerificationProvider):
             user_reference=body.get("vendor_data"),
             reason=reason,
         )
+
+    async def get_verified_identity(self, provider_session_id: str) -> VerifiedIdentity | None:
+        """Read the BVN/NIN that Didit's Nigeria database lookup verified (stage 5, salary account).
+
+        The number is in decision.database_validations[].validations[].source_data.identification_number
+        (or the screened input). Didit's sandbox SIMULATE leaves database_validations empty, so
+        simulated approvals return None here. The number is returned to the caller in memory
+        only; nothing in this method logs or stores it.
+        """
+        response = await self._request("GET", f"/v3/session/{provider_session_id}/decision/")
+        if response.status_code != 200:
+            raise ProviderError(f"Didit decision lookup failed (HTTP {response.status_code})")
+        return extract_identity(self._json(response))
 
     @staticmethod
     def _is_session_event(payload: dict[str, Any]) -> bool:

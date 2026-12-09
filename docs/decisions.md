@@ -283,3 +283,38 @@ This log feeds the tool-choice writeup.
 ## 2026-12-09 — Expected salary date: a day number, computed in Lagos time, display only
 - **Decision**: `users.expected_salary_day` (1–31, database check). `GET/PUT /v1/me/salary-date` returns the next date it falls on in Africa/Lagos time, using the month's last day when the month is shorter (31 → Feb 28/29). The "next expected split date" is the same day, with a note that splits run only after a confirmed salary. Nothing reads this date to start a split.
 - **Why**: FR-08 says the date is an estimate and must never trigger a split. "Salary still awaited" on the dashboard needs pay-in data and comes with stage 9.
+
+## 2026-12-09 — Salary account: Flutterwave static virtual account, identity number read from Didit at creation (stage 5)
+- **Decision**: `POST /v1/salary-account` (KYC approved only) creates a Flutterwave **static** (permanent) virtual account. The BVN or NIN is read from the user's latest approved Didit decision (`GET /v3/session/{id}/decision/`, the lookup step's `source_data`) at that moment, passed straight to Flutterwave (`nin` for NIN users, `bvn` for BVN users) and then dropped. It is never stored, logged or audited; we keep only which *type* was used. If Didit's decision has no number, the answer is `409 reverify_with_bvn` (Nife's rule, Dec 9).
+- **Idempotency**: one salary account per user (unique `user_id`); the row is claimed under a user row lock before the provider call, so two parallel requests can't create two accounts. Flutterwave does **not** reject a repeated `tx_ref` (checked Dec 9: it creates a second account), so the reference is `psva_<user>_<attempt>` and a new attempt is only allowed after a failure or a 2-minute stale pending.
+- **Alternatives**: storing the BVN at KYC time (rejected: PaySplit never holds identity numbers); asking the user to type it again (worse UX and the number would no longer be the verified one); dynamic (temporary) accounts (an employer needs one fixed account number).
+
+## 2026-12-09 — Sandbox-only test NIN when Didit's sandbox gives no number
+- **Problem**: sessions approved through Didit's sandbox `simulate` endpoint carry no lookup data (`database_validations` is null; confirmed live Dec 9), so the strict rule blocks every demo user with `reverify_with_bvn`.
+- **Decision**: an optional `SANDBOX_TEST_NIN` setting (a made-up 11-digit number, never a real person's). It is used **only** when Didit has no number **and** the Flutterwave key is a test key (`FLWSECK_TEST…`). The account is flagged `identity_source = sandbox_test_number` and the API shows `sandbox_identity: true`, and a warning is logged (without the number). With a live key the setting is ignored and the strict rule applies.
+- **Alternatives**: strict only (no demo possible without a real person completing Didit's hosted page); a real Didit run with a real NIN (fine in production; never with real numbers in tests).
+
+## 2026-12-09 — A pay-in is credited only after Flutterwave's verify API confirms it
+- **Decision**: a webhook is only a *hint*. After checking the `verif-hash` header (constant-time compare with `FLUTTERWAVE_SECRET_HASH`), we call `GET /v3/transactions/{id}/verify` and use the status, amount and currency **Flutterwave reports**, never the webhook body (tested: a webhook that lies about the amount changes nothing). If verify can't be reached we answer 503 so Flutterwave retries.
+- **Exactly once**: three layers stop a double credit: a PostgreSQL advisory lock on the provider transaction id (two webhook copies and an admin "check" queue up instead of racing), a unique index on `(provider, provider_transaction_id)`, and the unique ledger reference `salary:flutterwave:<id>`. Webhook events are also stored once per event id. Tested with duplicates, concurrent deliveries and retries.
+- **Matching**: by our own reference (`tx_ref`): `psva_…` = the user's salary account, `psadm_…` = an admin pay-in. Unknown references are recorded as `unmatched` and never credited.
+- **Alternatives**: trust the webhook body (a leaked hash would let anyone mint money); poll only (slower, and Flutterwave's webhook is the normal path).
+
+## 2026-12-09 — Provider fees get their own ledger account
+- **Decision**: a new system account `provider_fees`. A ₦250,000.50 pay-in with a ₦3,500.01 Flutterwave fee posts: provider cash +₦246,500.49, provider fees +₦3,500.01, user salary +₦250,000.50. The user is credited the full salary (fees are PaySplit's cost), and the integrity check now requires *owed to users = cash + fees*.
+- **Why**: Flutterwave settles the amount minus its fee, so without this account cash would never reconcile with what users are owed. Splits use the full salary the employer sent (FR-19 "original confirmed salary").
+- **Alternatives**: deduct the fee from the user (would make percentage rules unpredictable and isn't how a salary account works); ignore fees (the books would be off by every fee).
+
+## 2026-12-09 — Admin pay-in uses a real Flutterwave test charge (FR-32)
+- **Decision**: `POST /v1/admin/salary-payins` (Idempotency-Key header required) creates a Flutterwave `bank_transfer` charge in test mode with reference `psadm_…`. Flutterwave completes it on its own (~20–30 s) and sends `charge.completed`; the same webhook → verify → credit path as a real salary runs. `POST /v1/admin/salary-payins/{id}/check` asks Flutterwave directly (useful when the webhook can't reach the server, e.g. locally). Only verified users with an active salary account, within the ₦20m pay-in limit, can receive one.
+- **Idempotency-Key**: the key is stored with a fingerprint of the request; the same key + same body replays the first answer, the same key + a different body is `409 idempotency_key_reused`.
+- **Isolation (FR-32)**: admin pay-ins are stored with `source = admin_payin`, the admin's id, and only work with a test key, so they are never shown as a live customer salary.
+- **Alternatives**: crediting the ledger directly from the admin endpoint (would skip the provider event flow FR-32 requires).
+
+## 2026-12-09 — Over-limit or no-longer-verified pay-ins are credited but held from splitting
+- **Decision**: if money arrives for a user whose KYC is no longer approved, or above the ₦20m pay-in limit, it is still credited (it has really arrived and is theirs) but marked `split_eligible = false` with a `hold_reason`, so the stage 6 engine won't split it automatically.
+- **Alternatives**: refusing or bouncing the money (it's already at the provider; refunding is a manual process).
+
+## 2026-12-09 — Blank environment variables mean "not set"
+- **Decision**: optional settings that are set to an empty string (common in Render and `.env` files) are treated as not set.
+- **Why**: an empty `FLUTTERWAVE_SECRET_HASH` must mean "webhooks not configured" (refused), never "the hash is the empty string".

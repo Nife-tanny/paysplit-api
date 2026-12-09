@@ -17,4 +17,7 @@ class LedgerIntegrityResponse(BaseModel):
     unbalanced_transaction_ids: list[uuid.UUID] = Field(description="Must be empty. At most 50 are listed.")
     negative_account_ids: list[uuid.UUID] = Field(description="User accounts below zero. Must be empty.")
     provider_cash: Money = Field(description="What PaySplit should hold at the payment provider, per the ledger.")
-    owed_to_users: Money = Field(description="Salary + wallet balances + payouts in transit. Must equal provider_cash.")
+    provider_fees: Money = Field(description="Provider fees PaySplit absorbed on pay-ins (users get the full amount).")
+    owed_to_users: Money = Field(
+        description="Salary + wallet balances + payouts in transit. Must equal provider_cash + provider_fees."
+    )

@@ -8,7 +8,20 @@ import sentry_sdk
 from fastapi import FastAPI
 
 from app import __version__
-from app.api import admin_auth, admin_ledger, auth, beneficiaries, health, kyc, split_rules, users, wallets, webhooks
+from app.api import (
+    admin_auth,
+    admin_ledger,
+    admin_payins,
+    auth,
+    beneficiaries,
+    health,
+    kyc,
+    salary,
+    split_rules,
+    users,
+    wallets,
+    webhooks,
+)
 from app.core.config import get_settings
 from app.core.errors import ErrorResponse, register_error_handlers
 from app.core.logging import configure_logging, get_logger
@@ -43,6 +56,12 @@ configuration is allowed but every action that executes or moves money answers `
 (Flutterwave, then Paystack; each account looked up once) and saves it, or saves it as
 `unverified` if no provider can answer. Split rules are created as drafts, reviewed with GET and
 activated with `{"confirm": true}` (KYC required). Percentages are basis points (2500 = 25%).
+
+**Salary**: a verified user opens a dedicated salary account (`POST /v1/salary-account`, a Flutterwave
+static virtual account). Incoming payments are credited only after Flutterwave's verify API confirms
+them (webhook `/webhooks/flutterwave`, or the admin "check" endpoint), exactly once per provider
+transaction. Admins can trigger a real test-mode pay-in with `POST /v1/admin/salary-payins`
+(`Idempotency-Key` header required).
 
 **Rate limits**: sensitive endpoints answer `429` with a `Retry-After` header when called too often.
 """
@@ -80,8 +99,10 @@ def create_app() -> FastAPI:
     app.include_router(beneficiaries.banks_router)
     app.include_router(beneficiaries.router)
     app.include_router(split_rules.router)
+    app.include_router(salary.router)
     app.include_router(admin_auth.router)
     app.include_router(admin_ledger.router)
+    app.include_router(admin_payins.router)
 
     get_logger(__name__).info("app_started", environment=settings.environment, version=__version__)
     return app

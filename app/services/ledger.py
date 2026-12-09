@@ -408,16 +408,32 @@ def reverse_transaction(
 
 
 def record_salary_receipt(
-    db: Session, *, user_id: uuid.UUID, amount_kobo: int, reference: str, details: dict[str, Any] | None = None
+    db: Session,
+    *,
+    user_id: uuid.UUID,
+    amount_kobo: int,
+    reference: str,
+    fee_kobo: int = 0,
+    details: dict[str, Any] | None = None,
 ) -> PostResult:
-    """Confirmed salary pay-in (stage 5): PaySplit's cash at the provider grows, and so does what it owes the user."""
-    cash = get_system_account(db, AccountType.PROVIDER_CASH)
+    """Confirmed salary pay-in (stage 5).
+
+    The user is owed the FULL amount paid (credit user_salary). PaySplit's cash at the
+    provider only grows by what the provider actually settled (amount - fee); the fee is
+    PaySplit's expense (debit provider_fees). Debits = credits, so the books still balance.
+    """
+    if fee_kobo < 0 or fee_kobo >= amount_kobo:
+        raise InvalidPosting("the provider fee must be at least 0 and less than the amount")
     salary = get_salary_account(db, user_id)
+    lines = [Line(get_system_account(db, AccountType.PROVIDER_CASH), Side.DEBIT, amount_kobo - fee_kobo)]
+    if fee_kobo:
+        lines.append(Line(get_system_account(db, AccountType.PROVIDER_FEES), Side.DEBIT, fee_kobo))
+    lines.append(Line(salary, Side.CREDIT, amount_kobo))
     return post_transaction(
         db,
         reference=reference,
         kind=TransactionKind.SALARY_RECEIPT,
-        lines=[Line(cash, Side.DEBIT, amount_kobo), Line(salary, Side.CREDIT, amount_kobo)],
+        lines=lines,
         description="Salary received",
         user_id=user_id,
         details=details,
@@ -472,6 +488,7 @@ class IntegrityReport:
     negative_account_ids: list[uuid.UUID]
     liabilities_kobo: int  # what PaySplit owes users (salary + wallets + payouts in transit)
     provider_cash_kobo: int  # what PaySplit should hold at the provider
+    provider_fees_kobo: int = 0  # provider fees PaySplit absorbed on pay-ins
 
     @property
     def ok(self) -> bool:
@@ -479,7 +496,8 @@ class IntegrityReport:
             self.total_debits_kobo == self.total_credits_kobo
             and not self.unbalanced_transaction_ids
             and not self.negative_account_ids
-            and self.liabilities_kobo == self.provider_cash_kobo
+            # Everything owed to users is covered by cash at the provider plus fees PaySplit paid.
+            and self.liabilities_kobo == self.provider_cash_kobo + self.provider_fees_kobo
         )
 
 
@@ -507,8 +525,14 @@ def check_integrity(db: Session) -> IntegrityReport:
         .group_by(LedgerAccount.id)
     ).all()
     negative = [account_id for account_id, _, allow_negative, total in per_account if not allow_negative and total < 0]
-    provider_cash = sum(int(total) for _, kind, _, total in per_account if kind == AccountType.PROVIDER_CASH.value)
-    liabilities = sum(int(total) for _, kind, _, total in per_account if kind != AccountType.PROVIDER_CASH.value)
+
+    def total_of(*kinds: AccountType) -> int:
+        wanted = {k.value for k in kinds}
+        return sum(int(total) for _, kind, _, total in per_account if kind in wanted)
+
+    provider_cash = total_of(AccountType.PROVIDER_CASH)
+    provider_fees = total_of(AccountType.PROVIDER_FEES)
+    liabilities = total_of(AccountType.USER_SALARY, AccountType.USER_WALLET, AccountType.PAYOUTS_IN_TRANSIT)
 
     return IntegrityReport(
         transactions_checked=int(transactions_checked),
@@ -518,4 +542,5 @@ def check_integrity(db: Session) -> IntegrityReport:
         negative_account_ids=negative,
         liabilities_kobo=liabilities,
         provider_cash_kobo=provider_cash,
+        provider_fees_kobo=provider_fees,
     )

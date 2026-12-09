@@ -199,7 +199,8 @@ def test_webhook_endpoint_accepts_signed_request(client: TestClient) -> None:
     response = client.post("/webhooks/paystack", content=body, headers={"x-paystack-signature": paystack_sign(body)})
     assert response.status_code == 200
     assert response.json()["received"] is True
-    assert response.json()["outcome"] is None  # payment events are only processed from stage 5
+    # Paystack is not the salary account provider (Flutterwave is), so its pay-ins never credit anyone.
+    assert response.json()["outcome"] == "ignored_not_payin_provider"
 
 
 def test_webhook_endpoint_unknown_provider_is_404(client: TestClient) -> None:

@@ -7,6 +7,14 @@ from app.models.beneficiary import Beneficiary, BeneficiaryCategory, NameStatus,
 from app.models.kyc import KycStatus, KycVerification
 from app.models.ledger import AccountType, LedgerAccount, LedgerEntry, LedgerTransaction, Side, TransactionKind
 from app.models.one_time_token import OneTimeToken, TokenPurpose
+from app.models.salary import (
+    IdentitySource,
+    PaymentSource,
+    PaymentStatus,
+    SalaryAccount,
+    SalaryAccountStatus,
+    SalaryPayment,
+)
 from app.models.split_rule import AllocationType, DestinationType, RuleStatus, SplitRule
 from app.models.user import User
 from app.models.wallet import Wallet, WalletCategory
@@ -22,7 +30,13 @@ __all__ = [
     "BeneficiaryCategory",
     "DestinationType",
     "NameStatus",
+    "IdentitySource",
+    "PaymentSource",
+    "PaymentStatus",
     "ResolvedAccountName",
+    "SalaryAccount",
+    "SalaryAccountStatus",
+    "SalaryPayment",
     "RuleStatus",
     "SplitRule",
     "KycStatus",
