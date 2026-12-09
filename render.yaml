@@ -31,6 +31,14 @@ services:
         sync: false
       - key: PAYSTACK_PUBLIC_KEY
         sync: false
+      - key: FLUTTERWAVE_SECRET_KEY
+        sync: false
+      - key: FLUTTERWAVE_PUBLIC_KEY
+        sync: false
+      - key: FLUTTERWAVE_ENCRYPTION_KEY
+        sync: false
+      - key: ACCOUNT_LOOKUP_PROVIDER
+        value: paystack
       - key: DIDIT_API_KEY
         sync: false
       - key: DIDIT_WORKFLOW_ID

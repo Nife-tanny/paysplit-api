@@ -23,6 +23,9 @@ GitHub > Pull requests > "Stage 0" > **Merge**. Render deploys from `main`.
 | `DATABASE_URL_POOLED` | Same screen, with **Connection pooling** on (host contains `-pooler`) |
 | `PAYSTACK_SECRET_KEY` | Paystack dashboard > **Settings** > **API Keys & Webhooks** > Test Secret Key (`sk_test_...`) |
 | `PAYSTACK_PUBLIC_KEY` | Same page, Test Public Key (`pk_test_...`) |
+| `FLUTTERWAVE_SECRET_KEY` | Flutterwave dashboard (Test mode) > **Settings** > **API Keys** > Secret Key (`FLWSECK_TEST-...`) |
+| `FLUTTERWAVE_PUBLIC_KEY` | Same page, Public Key (`FLWPUBK_TEST-...`) |
+| `FLUTTERWAVE_ENCRYPTION_KEY` | Same page, Encryption Key |
 | `DIDIT_API_KEY` | Didit Business Console > your **sandbox** application > API & Webhooks |
 | `DIDIT_WORKFLOW_ID` | Didit Business Console > Workflows > your published KYC workflow > its ID |
 | `DIDIT_WEBHOOK_SECRET` | Leave empty for now; filled in at step 5 |
@@ -57,6 +60,12 @@ The free instance sleeps after 15 idle minutes. A GitHub Actions job pings it ev
    **Save, rebuild and deploy**.
 
 Then run the checks listed in `docs/stage-0-risk-check.md` ("Webhook checks left for the morning").
+
+## Whitelist Render's IPs in Flutterwave (needed for payouts)
+
+Render > your service > **Connect** (top right) > **Outbound** tab shows the IPs this service
+uses for outgoing calls. Add every one to Flutterwave's whitelist: full steps in
+`docs/stage-0-risk-check.md` ("Needs Nife: turn on IP whitelisting").
 
 ## Good to know
 

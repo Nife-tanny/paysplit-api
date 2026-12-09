@@ -15,8 +15,10 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+import httpx
 from pydantic import SecretStr
 
+from app.providers.account_lookup import AccountLookupUnavailable, AccountNameResolver, AccountNotFound
 from app.providers.payments import PaymentProvider
 from app.providers.signatures import hmac_hex, signatures_match
 from app.providers.types import (
@@ -31,6 +33,7 @@ from app.providers.types import (
     WebhookNotConfigured,
 )
 
+PAYSTACK_BASE_URL = "https://api.paystack.co"
 SIGNATURE_HEADER = "x-paystack-signature"
 TRANSFER_EVENTS = {"transfer.success", "transfer.failed", "transfer.reversed"}
 
@@ -56,9 +59,6 @@ class PaystackPaymentProvider(PaymentProvider):
         raise NotImplementedError("Built in stage 5")
 
     async def list_banks(self) -> list[Bank]:
-        raise NotImplementedError("Built in stage 4")
-
-    async def resolve_account(self, account_number: str, bank_code: str) -> ResolvedAccount:
         raise NotImplementedError("Built in stage 4")
 
     async def create_recipient(self, account_name: str, account_number: str, bank_code: str) -> str:
@@ -105,3 +105,42 @@ class PaystackPaymentProvider(PaymentProvider):
             occurred_at=_parse_time(data.get("paid_at") or data.get("updated_at") or data.get("created_at")),
             data=safe,
         )
+
+
+class PaystackAccountNameResolver(AccountNameResolver):
+    """Account-name lookup through Paystack (GET /bank/resolve).
+
+    Test-mode limit: only 3 lookups a day against real bank codes (fake test bank
+    "001" is unlimited but can't be paid by Flutterwave). Stage 4 stores each
+    successful lookup on the beneficiary so the same account is never looked up twice.
+    """
+
+    name = "paystack"
+
+    def __init__(self, secret_key: SecretStr | None, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self._secret_key = secret_key
+        self._transport = transport  # tests pass a fake transport; production uses the network
+
+    async def resolve(self, account_number: str, bank_code: str) -> ResolvedAccount:
+        if self._secret_key is None:
+            raise AccountLookupUnavailable("Paystack secret key is not configured")
+        headers = {"Authorization": f"Bearer {self._secret_key.get_secret_value()}"}
+        try:
+            async with httpx.AsyncClient(
+                base_url=PAYSTACK_BASE_URL, headers=headers, timeout=30, transport=self._transport
+            ) as client:
+                response = await client.get(
+                    "/bank/resolve", params={"account_number": account_number, "bank_code": bank_code}
+                )
+        except httpx.HTTPError as exc:
+            raise AccountLookupUnavailable("Paystack could not be reached") from exc
+
+        body = response.json() if response.headers.get("content-type", "").startswith("application/json") else {}
+        name = (body.get("data") or {}).get("account_name")
+        if response.status_code == 200 and name:
+            return ResolvedAccount(account_name=name, account_number=account_number, bank_code=bank_code)
+        # 422 = Paystack checked and the account doesn't resolve. 429 (daily test limit) and
+        # 5xx mean "couldn't check": never tell the user their account is wrong in that case.
+        if response.status_code in (400, 422):
+            raise AccountNotFound("Account could not be resolved")
+        raise AccountLookupUnavailable(f"Paystack lookup failed (HTTP {response.status_code})")
