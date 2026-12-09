@@ -14,6 +14,8 @@ reference (employer paid into the account) or an admin pay-in's reference.
 Over-limit pay-ins and pay-ins for users who are no longer verified are still
 credited (the money is theirs and has arrived) but marked split_eligible = false,
 so the automatic split (stage 6) leaves them in the salary account for review.
+
+After a credit is committed, the automatic split runs (services/splits.py).
 """
 
 import hashlib
@@ -32,7 +34,7 @@ from app.db.base import utcnow
 from app.models.salary import PaymentSource, PaymentStatus, SalaryAccount, SalaryAccountStatus, SalaryPayment
 from app.models.user import User
 from app.providers.types import PayinResult, PayinStatus, WebhookEvent
-from app.services import audit, ledger, limits, webhook_events
+from app.services import audit, ledger, limits, splits, webhook_events
 from app.services.audit import SYSTEM_CONTEXT, RequestContext
 
 logger = get_logger(__name__)
@@ -158,20 +160,41 @@ def apply_payin(db: Session, result: PayinResult, *, confirmed_by: str) -> Payin
     return PayinOutcome("credited", payment.id)
 
 
+def _payment_id_for(db: Session, result: PayinResult) -> uuid.UUID | None:
+    return db.scalar(
+        select(SalaryPayment.id).where(
+            SalaryPayment.provider == result.provider,
+            SalaryPayment.provider_transaction_id == result.provider_transaction_id,
+            SalaryPayment.status == PaymentStatus.CONFIRMED.value,
+        )
+    )
+
+
 def handle_webhook(db: Session, event: WebhookEvent, result: PayinResult) -> PayinOutcome:
     """A verified provider webhook + the provider's verify answer. Recorded once, then applied."""
     record_id = webhook_events.claim(db, event)
     if record_id is None:
         db.rollback()
-        return PayinOutcome("duplicate")
+        outcome = PayinOutcome("duplicate", _payment_id_for(db, result))
+        _split_after_credit(db, outcome)  # a retried notification also finishes an interrupted split
+        return outcome
     outcome = apply_payin(db, result, confirmed_by="webhook")
     webhook_events.finish(db, record_id, outcome.outcome, "salary_payment", outcome.payment_id)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()  # a concurrent handler recorded the same payment first
-        return PayinOutcome("duplicate")
+        outcome = PayinOutcome("duplicate", _payment_id_for(db, result))
+    _split_after_credit(db, outcome)
     return outcome
+
+
+def _split_after_credit(db: Session, outcome: PayinOutcome) -> None:
+    """FR-18: a confirmed salary triggers the automatic split, in its own transaction AFTER the
+    credit is committed (a split problem can never undo a credit). A duplicate notification
+    re-runs it too: if the first attempt was interrupted this finishes it, otherwise it's a no-op."""
+    if outcome.outcome in ("credited", "duplicate"):
+        splits.run_automatic_safely(db, outcome.payment_id)
 
 
 # --- Admin pay-in (FR-32) ---------------------------------------------------
@@ -288,7 +311,8 @@ def apply_admin_check(db: Session, ctx: RequestContext, admin_id: uuid.UUID, res
         db.commit()
     except IntegrityError:
         db.rollback()
-        return PayinOutcome("duplicate", outcome.payment_id)
+        outcome = PayinOutcome("duplicate", outcome.payment_id)
+    _split_after_credit(db, outcome)
     return outcome
 
 

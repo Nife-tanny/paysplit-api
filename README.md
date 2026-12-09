@@ -8,11 +8,12 @@ ledger, scheduler, payments). There is no UI.
 Built for the Talent Nation backend assessment. Source of truth: PRD v1.2, the Project
 Scope and the Backend role brief.
 
-> **Status: stage 5 (salary account + pay-ins).** Done so far: auth and sessions (stage 1), a
+> **Status: stage 6 (split engine + Run Now).** Done so far: auth and sessions (stage 1), a
 > double-entry ledger in kobo and wallets (stage 2), profile + KYC through Didit with tiered limits
 > (stage 3), beneficiaries with account-name lookup, split rules and the expected salary date
 > (stage 4), and a Flutterwave salary account per verified user with verified, exactly-once pay-ins
-> and an admin test pay-in (stage 5). The split engine and payouts follow (see the roadmap below).
+> and an admin test pay-in (stage 5), and the split engine with Run Now and Move to Salary Account
+> (stage 6). Payouts to beneficiaries follow (see the roadmap below).
 > Guides: [`docs/auth.md`](docs/auth.md), [`docs/ledger.md`](docs/ledger.md), [`docs/kyc.md`](docs/kyc.md),
 > [`docs/split-rules.md`](docs/split-rules.md).
 
@@ -121,6 +122,11 @@ Calls the real sandboxes and prints only statuses (never keys). Results and what
   Flutterwave reports, exactly once (advisory lock + unique indexes + unique ledger reference).
   Provider fees go to their own ledger account. Admins can start a real test pay-in
   (`POST /v1/admin/salary-payins`, Idempotency-Key required) that goes through the same path.
+- **Splits**: a confirmed salary runs the active rules once (database-enforced), in priority order;
+  percentages use the original salary, rounded down; a rule that can't be fully funded is skipped,
+  never partly paid; the rest stays in the salary account. One run = one database transaction.
+  Run Now is preview first, then confirm with the preview's token. Beneficiary money is set aside
+  for the stage 7 payout. Guide: [`docs/splits.md`](docs/splits.md).
 - **Audit log** rows are written in the same transaction as the action, and a database
   trigger forbids changing or deleting them.
 - **Secrets** come only from environment variables, are typed as `SecretStr` so they don't
@@ -131,12 +137,12 @@ Calls the real sandboxes and prints only statuses (never keys). Results and what
 ```
 app/
   main.py              FastAPI app (entry point: uvicorn app.main:app)
-  api/                 HTTP routes (health, webhooks, auth, admin, me/profile/salary date, kyc, wallets, beneficiaries, split rules, salary account, admin pay-ins) + deps.py
+  api/                 HTTP routes (health, webhooks, auth, admin, me/profile/salary date, kyc, wallets, beneficiaries, split rules, salary account, admin pay-ins, splits) + deps.py
   core/                settings, logging, errors, middleware, security (passwords/JWT), rate limiting
   db/                  database engine, sessions, model base class
-  models/              database tables (users, auth, audit log, ledger, wallets, KYC, webhook events, beneficiaries, split rules, salary accounts, salary payments)
+  models/              database tables (users, auth, audit log, ledger, wallets, KYC, webhook events, beneficiaries, split rules, salary accounts, salary payments, split executions)
   schemas/             request/response shapes (validation rules live here)
-  services/            business logic (auth, ledger, wallets, profile, kyc, eligibility, limits, banks, beneficiaries, split rules, salary accounts, pay-ins); no HTTP code
+  services/            business logic (auth, ledger, wallets, profile, kyc, eligibility, limits, banks, beneficiaries, split rules, salary accounts, pay-ins, split planner + engine); no HTTP code
   providers/           ports (interfaces), normalized types, region router, adapters (Didit, Flutterwave, Paystack, Brevo)
 migrations/            Alembic database migrations
 scripts/               sandbox_check.py (real sandbox calls), create_admin.py, kyc_simulate.py (sandbox KYC result)
@@ -158,8 +164,8 @@ Testing webhooks on your laptop with ngrok: [`docs/local-webhooks.md`](docs/loca
 2. Double-entry ledger (kobo) + wallets
 3. Profile + KYC via Didit + limits
 4. Beneficiaries (account lookup) + split rules + expected salary date
-5. Salary collection account + pay-in webhook + admin pay-in ← *this stage*
-6. Split engine + Run Now
+5. Salary collection account + pay-in webhook + admin pay-in
+6. Split engine + Run Now + Move to Salary Account (FR-11) ← *this stage*
 7. Payouts with retries, callbacks and reconciliation
 8. Scheduler (missed runs, reconciliation, reminders, monthly summary)
 9. History, balances, dashboard, receipts, statements, data export

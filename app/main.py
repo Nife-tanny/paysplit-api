@@ -18,6 +18,7 @@ from app.api import (
     kyc,
     salary,
     split_rules,
+    splits,
     users,
     wallets,
     webhooks,
@@ -63,6 +64,12 @@ them (webhook `/webhooks/flutterwave`, or the admin "check" endpoint), exactly o
 transaction. Admins can trigger a real test-mode pay-in with `POST /v1/admin/salary-payins`
 (`Idempotency-Key` header required).
 
+**Splits**: a confirmed salary payment runs the user's active rules once (priority order,
+percentages of the original salary rounded down, a rule that can't be fully funded is skipped,
+the rest stays in the salary account). Run Now is preview first (`POST /v1/splits/run-now/preview`),
+then confirm with the preview token. History: `GET /v1/splits`. Wallet money can be moved back with
+`POST /v1/wallets/{id}/move-to-salary` (FR-11).
+
 **Rate limits**: sensitive endpoints answer `429` with a `Retry-After` header when called too often.
 """
 
@@ -100,9 +107,12 @@ def create_app() -> FastAPI:
     app.include_router(beneficiaries.router)
     app.include_router(split_rules.router)
     app.include_router(salary.router)
+    app.include_router(splits.router)
+    app.include_router(splits.wallet_move_router)
     app.include_router(admin_auth.router)
     app.include_router(admin_ledger.router)
     app.include_router(admin_payins.router)
+    app.include_router(splits.admin_router)
 
     get_logger(__name__).info("app_started", environment=settings.environment, version=__version__)
     return app
