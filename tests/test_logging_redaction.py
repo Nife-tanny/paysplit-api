@@ -24,3 +24,21 @@ def test_nested_sensitive_fields_are_redacted() -> None:
 def test_short_words_do_not_cause_false_positives() -> None:
     out = _redact({"event": "x", "warning": "w", "running_total": 5, "shipping": "s"})
     assert out == {"event": "x", "warning": "w", "running_total": 5, "shipping": "s"}
+
+
+def test_access_log_never_contains_query_string_tokens(api, outbox, capsys) -> None:  # noqa: ANN001
+    from tests.helpers import signup_body, verification_token
+
+    api.post("/v1/auth/signup", json=signup_body())
+    token = verification_token(outbox)
+    capsys.readouterr()
+    api.get("/v1/auth/verify-email", params={"token": token})
+    logs = capsys.readouterr().out
+    assert '"path": "/v1/auth/verify-email"' in logs
+    assert token not in logs
+    assert "ada@example.com" not in logs
+
+
+def test_email_and_phone_fields_are_redacted() -> None:
+    out = _redact({"event": "x", "email": "a@b.com", "to_email": "a@b.com", "phone": "080"})
+    assert out["email"] == out["to_email"] == out["phone"] == REDACTED

@@ -10,8 +10,8 @@ import ast
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent.parent / "app"
-ADAPTER_MODULES = {"app.providers.didit", "app.providers.paystack"}
-VENDOR_SDKS = {"paystack", "paystackapi", "pypaystack", "didit"}
+ADAPTER_MODULES = {"app.providers.didit", "app.providers.paystack", "app.providers.brevo"}
+VENDOR_SDKS = {"paystack", "paystackapi", "pypaystack", "didit", "brevo", "sib_api_v3_sdk"}
 
 
 def _imports(path: Path) -> set[str]:

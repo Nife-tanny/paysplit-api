@@ -27,6 +27,9 @@ SENSITIVE_SUBSTRINGS: tuple[str, ...] = (
     "apikey",
     "account_number",
     "database_url",
+    # Personal data: we log ids, never the email address or phone number itself.
+    "email",
+    "phone",
 )
 # Short words are matched as whole words only, so "nin" hides "nin" and "user_nin"
 # but not "warning" or "running".

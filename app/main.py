@@ -8,7 +8,7 @@ import sentry_sdk
 from fastapi import FastAPI
 
 from app import __version__
-from app.api import health, webhooks
+from app.api import admin_auth, auth, health, users, webhooks
 from app.core.config import get_settings
 from app.core.errors import ErrorResponse, register_error_handlers
 from app.core.logging import configure_logging, get_logger
@@ -22,6 +22,13 @@ beneficiaries, following rules the user sets.
 currency stated explicitly. Floats are never used for money.
 
 **Errors** always use the same shape: `{"error": {"code", "message", "details", "request_id"}}`.
+
+**Authentication**: sign in at `POST /v1/auth/login` and send the access token as
+`Authorization: Bearer <access_token>`. Access tokens last 15 minutes; get a new pair with
+`POST /v1/auth/refresh` (refresh tokens rotate on every use). Admins use the separate
+`/v1/admin/auth/*` endpoints; customer and admin tokens are not interchangeable.
+
+**Rate limits**: sensitive endpoints answer `429` with a `Retry-After` header when called too often.
 """
 
 
@@ -50,6 +57,9 @@ def create_app() -> FastAPI:
     register_error_handlers(app)
     app.include_router(health.router)
     app.include_router(webhooks.router)
+    app.include_router(auth.router)
+    app.include_router(users.router)
+    app.include_router(admin_auth.router)
 
     get_logger(__name__).info("app_started", environment=settings.environment, version=__version__)
     return app

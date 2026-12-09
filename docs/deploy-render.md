@@ -19,6 +19,7 @@ GitHub > Pull requests > "Stage 0" > **Merge**. Render deploys from `main`.
 
 | Variable | Where to find it |
 |----------|------------------|
+| `JWT_SECRET_KEY` | Nothing to do: Render generates it (`generateValue` in `render.yaml`). If Render asks anyway, generate one on your computer with `python -c "import secrets; print(secrets.token_urlsafe(64))"` |
 | `DATABASE_URL` | Neon console > your project > **Connect** > choose the *direct* connection string (pooling **off**) |
 | `DATABASE_URL_POOLED` | Same screen, with **Connection pooling** on (host contains `-pooler`) |
 | `PAYSTACK_SECRET_KEY` | Paystack dashboard > **Settings** > **API Keys & Webhooks** > Test Secret Key (`sk_test_...`) |
@@ -30,7 +31,10 @@ GitHub > Pull requests > "Stage 0" > **Merge**. Render deploys from `main`.
 | `BREVO_SENDER_EMAIL` | The verified sender address in Brevo (Senders, Domains & Dedicated IPs > Senders) |
 | `SENTRY_DSN` | Optional. sentry.io > Project > Settings > Client Keys (DSN). Leave empty to skip |
 
-6. Click **Apply**. The first build takes 2 to 4 minutes.
+6. Click **Apply**. The first build takes 2 to 4 minutes. On start, Render runs
+   `alembic upgrade head`, which creates the database tables in Neon (look for
+   `Running upgrade  -> 0001_auth` in the **Logs** tab). Links in emails use Render's own
+   URL automatically (`RENDER_EXTERNAL_URL`), so `PUBLIC_BASE_URL` can stay unset.
 
 ## 3. Check it works
 
@@ -63,3 +67,37 @@ Then run the checks listed in `docs/stage-0-risk-check.md` ("Webhook checks left
 - Every push to `main` redeploys automatically.
 - Logs: Render > service > **Logs**. They are JSON lines and never contain keys or personal data.
 - Render's free plan has no SMTP, no cron jobs and no pre-deploy step; the code is designed around that.
+
+
+## 6. Create your admin account (stage 1)
+
+Render's free plan has no shell, so run the admin script **from your computer**, pointed at Neon:
+
+1. In VS Code's terminal, in the repo folder, with the virtual environment active.
+2. Make sure your `.env` has `DATABASE_URL` and `DATABASE_URL_POOLED` set to your Neon strings.
+3. Run:
+   ```bash
+   python scripts/create_admin.py --email <an address you can read> --first-name <you> --last-name <you>
+   ```
+   Type the password twice when asked (it's hidden). It must have 8+ characters with an
+   uppercase letter, a lowercase letter and a number.
+4. Test it: `POST https://<your-url>/v1/admin/auth/login` from `/docs`.
+
+## 7. Morning auth checks on the deployed API (stage 1)
+
+1. `/docs` > `POST /v1/auth/signup` with an email you can read. The verification email
+   should arrive within a minute. **Check spam too**, and tell Claude whether it was in the
+   inbox, in spam, or missing (missing → we switch to Mailtrap).
+2. Click the link in the email: you should see `{"message":"Email verified. You can now sign in."}`.
+3. `POST /v1/auth/login`, then click **Authorize** in `/docs`, paste the `access_token`, and call `GET /v1/me`.
+4. Client IP check (rate limiting relies on it). Run this from your computer:
+   ```bash
+   curl -s -X POST https://<your-url>/v1/auth/login -H 'Content-Type: application/json' \
+     -H 'X-Forwarded-For: 1.2.3.4' -d '{"email":"<your email>","password":"<your password>"}'
+   ```
+   then call `GET /v1/auth/sessions` with the new access token. If the newest session shows
+   `"ip_address": "1.2.3.4"`, clients can fake their IP: in Render > Environment add
+   `CLIENT_IP_HEADER` = `CF-Connecting-IP` and redeploy. Then repeat the call with
+   `-H 'CF-Connecting-IP: 5.6.7.8'` instead: the session must show your **real** IP, not
+   `5.6.7.8` (that proves the edge overwrites the header). If it shows `5.6.7.8`, remove
+   `CLIENT_IP_HEADER` again and tell Claude.
