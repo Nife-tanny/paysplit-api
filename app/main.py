@@ -16,8 +16,10 @@ from app.api import (
     beneficiaries,
     health,
     kyc,
+    notifications,
     payouts,
     salary,
+    scheduler,
     split_rules,
     splits,
     users,
@@ -71,6 +73,12 @@ the rest stays in the salary account). Run Now is preview first (`POST /v1/split
 then confirm with the preview token. History: `GET /v1/splits`. Wallet money can be moved back with
 `POST /v1/wallets/{id}/move-to-salary` (FR-11).
 
+**Scheduler and notifications**: background jobs (missed splits, pay-in and payout reconciliation, daily ledger
+integrity check, upcoming-split reminders, monthly summary) run on `POST /v1/internal/scheduler/tick`, called every 10
+minutes by an external schedule with the `X-Scheduler-Token` header; admins can run them with
+`POST /v1/admin/scheduler/run` and see runs at `GET /v1/admin/scheduler/runs`. Users read reminders and summaries at
+`GET /v1/notifications` and `GET /v1/me/monthly-summary`.
+
 **Rate limits**: sensitive endpoints answer `429` with a `Retry-After` header when called too often.
 """
 
@@ -116,6 +124,10 @@ def create_app() -> FastAPI:
     app.include_router(splits.admin_router)
     app.include_router(payouts.router)
     app.include_router(payouts.admin_router)
+    app.include_router(notifications.router)
+    app.include_router(notifications.summary_router)
+    app.include_router(scheduler.internal_router)
+    app.include_router(scheduler.admin_router)
 
     get_logger(__name__).info("app_started", environment=settings.environment, version=__version__)
     return app
