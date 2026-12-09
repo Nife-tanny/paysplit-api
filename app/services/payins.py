@@ -21,7 +21,7 @@ After a credit is committed, the automatic split runs (services/splits.py).
 import hashlib
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select, text
@@ -314,6 +314,44 @@ def apply_admin_check(db: Session, ctx: RequestContext, admin_id: uuid.UUID, res
         outcome = PayinOutcome("duplicate", outcome.payment_id)
     _split_after_credit(db, outcome)
     return outcome
+
+
+def apply_reconciled(db: Session, result: PayinResult) -> PayinOutcome:
+    """The scheduler asked the provider about a pending pay-in and got an answer (stage 8).
+    Same path as the admin "check" button, but the actor is the system."""
+    outcome = apply_payin(db, result, confirmed_by="reconcile")
+    audit.record(
+        db,
+        SYSTEM_CONTEXT,
+        "system.salary_payin_reconciled",
+        actor_type="system",
+        target_type="salary_payment",
+        target_id=outcome.payment_id,
+        details={"outcome": outcome.outcome},
+    )
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        outcome = PayinOutcome("duplicate", outcome.payment_id)
+    _split_after_credit(db, outcome)
+    return outcome
+
+
+def pending_admin_payins(db: Session, *, created_before: datetime, limit: int) -> list[tuple[uuid.UUID, str, str]]:
+    """(payment id, reference, user country) of admin pay-ins still waiting for the provider."""
+    rows = db.execute(
+        select(SalaryPayment.id, SalaryPayment.reference, User.country)
+        .join(User, User.id == SalaryPayment.user_id)
+        .where(
+            SalaryPayment.source == PaymentSource.ADMIN_PAYIN.value,
+            SalaryPayment.status == PaymentStatus.PENDING.value,
+            SalaryPayment.created_at < created_before,
+        )
+        .order_by(SalaryPayment.created_at)
+        .limit(limit)
+    ).all()
+    return [(payment_id, reference or "", country or "NG") for payment_id, reference, country in rows]
 
 
 def get_payment(db: Session, payment_id: uuid.UUID) -> SalaryPayment:

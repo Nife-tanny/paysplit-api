@@ -27,6 +27,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import case, func, select
@@ -221,6 +222,48 @@ def totals_by_kind(db: Session, account_id: uuid.UUID) -> dict[tuple[str, str], 
         .group_by(effective_kind, LedgerEntry.direction)
     ).all()
     return {(kind, direction): int(total) for kind, direction, total in rows}
+
+
+def balances_at(db: Session, account_ids: Sequence[uuid.UUID], at: datetime) -> dict[uuid.UUID, int]:
+    """Balance of each account just before `at` (entries created before it). Used for statements and
+    monthly summaries: opening balance = balance at the period start, closing = at the period end."""
+    if not account_ids:
+        return {}
+    rows = db.execute(
+        select(LedgerEntry.account_id, func.coalesce(func.sum(_signed_amount()), 0))
+        .join(LedgerAccount, LedgerAccount.id == LedgerEntry.account_id)
+        .where(LedgerEntry.account_id.in_(account_ids), LedgerEntry.created_at < at)
+        .group_by(LedgerEntry.account_id)
+    ).all()
+    found = {account_id: int(total) for account_id, total in rows}
+    return {account_id: found.get(account_id, 0) for account_id in account_ids}
+
+
+def period_movements(
+    db: Session, account_ids: Sequence[uuid.UUID], start: datetime, end: datetime
+) -> dict[tuple[str, str], int]:
+    """Signed movements on these accounts in [start, end), grouped by (kind, "in"/"out").
+
+    Like totals_by_kind, a reversal is counted under the kind it reverses (in the opposite
+    direction), so "allocated to wallets" goes down when an allocation is reversed.
+    opening + sum(in) - sum(out) == closing, always: tests check it.
+    """
+    if not account_ids:
+        return {}
+    original = aliased(LedgerTransaction)
+    effective_kind = func.coalesce(original.kind, LedgerTransaction.kind)
+    # On the account's normal side = the balance goes up ("in"); otherwise it goes down ("out").
+    increases = LedgerEntry.direction == LedgerAccount.normal_side
+    rows = db.execute(
+        select(effective_kind, increases, func.sum(LedgerEntry.amount_kobo))
+        .select_from(LedgerEntry)
+        .join(LedgerAccount, LedgerAccount.id == LedgerEntry.account_id)
+        .join(LedgerTransaction, LedgerTransaction.id == LedgerEntry.transaction_id)
+        .outerjoin(original, original.id == LedgerTransaction.reverses_transaction_id)
+        .where(LedgerEntry.account_id.in_(account_ids), LedgerEntry.created_at >= start, LedgerEntry.created_at < end)
+        .group_by(effective_kind, increases)
+    ).all()
+    return {(kind, "in" if increases else "out"): int(total) for kind, increases, total in rows}
 
 
 # ---------------------------------------------------------------------------

@@ -50,13 +50,20 @@ GitHub > Pull requests > "Stage 0" > **Merge**. Render deploys from `main`.
    `{"status":"ok", ... "environment":"production" ...}`.
 3. Open `https://<your-url>/docs` to see the interactive API docs.
 
-## 4. Turn on the keep-alive ping
+## 4. Turn on the keep-alive ping and the scheduler (stage 8)
 
-The free instance sleeps after 15 idle minutes. A GitHub Actions job pings it every 10 minutes.
+The free instance sleeps after 15 idle minutes, and Render's free plan has no cron jobs. One GitHub
+Actions workflow does both jobs every 10 minutes: it pings `/health` and calls the scheduler tick.
 
 1. GitHub repo > **Settings** > **Secrets and variables** > **Actions** > **Variables** tab.
 2. **New repository variable**: name `PAYSPLIT_BASE_URL`, value `https://<your-url>` (no trailing slash).
-3. Repo > **Actions** > **Keep alive** > **Run workflow** to test it once. It should go green.
+3. Make a scheduler token on your laptop: `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+4. Render > your service > **Environment** > **Add Environment Variable**: `SCHEDULER_TOKEN` = that value > Save.
+5. GitHub > same page > **Secrets** tab > **New repository secret**: `SCHEDULER_TOKEN` = the same value.
+6. Repo > **Actions** > **Keep alive and scheduler tick** > **Run workflow**. It should go green, and the
+   tick step prints a JSON list of jobs. As admin, `GET /v1/admin/scheduler/runs` shows the runs.
+
+If the tick step says `401`, the two tokens differ. `503 scheduler_not_configured` = not set on Render yet.
 
 ## 5. Register the webhook URLs (for the morning webhook checks)
 

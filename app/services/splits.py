@@ -29,6 +29,7 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import and_, exists, func, or_, select
@@ -340,20 +341,21 @@ def run_automatic_safely(db: Session, payment_id: uuid.UUID | None) -> None:
         logger.exception("split_automatic_failed", salary_payment_id=str(payment_id))
 
 
-def payments_awaiting_split(db: Session, limit: int = 100) -> list[uuid.UUID]:
-    """Confirmed, eligible payments with no split yet (for the stage 8 scheduler's missed-run check)."""
+def payments_awaiting_split(
+    db: Session, limit: int = 100, *, confirmed_before: datetime | None = None
+) -> list[uuid.UUID]:
+    """Confirmed, eligible payments with no split yet (for the stage 8 scheduler's missed-run check).
+    `confirmed_before` skips payments confirmed a moment ago, whose own split is probably running."""
     has_split = exists().where(SplitExecution.salary_payment_id == SalaryPayment.id)
+    filters = [
+        SalaryPayment.status == PaymentStatus.CONFIRMED.value,
+        SalaryPayment.split_eligible.is_(True),
+        ~has_split,
+    ]
+    if confirmed_before is not None:
+        filters.append(SalaryPayment.confirmed_at < confirmed_before)
     return list(
-        db.scalars(
-            select(SalaryPayment.id)
-            .where(
-                SalaryPayment.status == PaymentStatus.CONFIRMED.value,
-                SalaryPayment.split_eligible.is_(True),
-                ~has_split,
-            )
-            .order_by(SalaryPayment.confirmed_at)
-            .limit(limit)
-        ).all()
+        db.scalars(select(SalaryPayment.id).where(*filters).order_by(SalaryPayment.confirmed_at).limit(limit)).all()
     )
 
 
