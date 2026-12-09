@@ -76,6 +76,7 @@ Important differences from Paystack, for the adapter (stage 5/7):
 | Check | Result |
 |---|---|
 | Flutterwave lookup `044/0690000031` (and `...32`) | ❌ ~27 s wait, then `503 An error occurred. Please contact support` (5 attempts across the day) |
+| Flutterwave lookup `044/0690000031`, retry Dec 9 1 PM Lagos (app's `FlutterwaveAccountNameResolver`) | ✅ **recovered**: name **"Forrest Green"** |
 | Flutterwave beneficiary creation for `044/0690000031` | ✅ once at ~4 AM, returned name **"Forrest Green"**; later attempts for other accounts: ❌ 503 |
 | Paystack lookup `044/0690000031` | ⚠️ not tested: `429 Test mode daily limit of 3 live bank resolves exceeded` (quota used by the earlier checks) |
 | Flutterwave transfer to `044/0690000031` | ⚠️ not tested: IP whitelisting not on yet |
