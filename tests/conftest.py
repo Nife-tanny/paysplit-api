@@ -54,6 +54,8 @@ from app.providers.email import InMemoryEmailSender  # noqa: E402
 from app.providers.registry import get_email_sender  # noqa: E402
 
 TABLES = [
+    "webhook_events",
+    "kyc_verifications",
     "ledger_entries",
     "ledger_transactions",
     "ledger_accounts",
@@ -120,3 +122,7 @@ def db(migrated_database: None) -> Iterator[Session]:
 def api(client: TestClient, db: Session) -> TestClient:
     """A test client backed by a clean database."""
     return client
+
+
+# Profile/KYC fixtures (fake verification provider, Didit webhook secret), shared by several files.
+from tests.kyc_helpers import didit_webhooks, fake_kyc  # noqa: E402, F401

@@ -19,7 +19,13 @@ from app.providers.verification import VerificationProvider
 
 
 def build_didit() -> DiditVerificationProvider:
-    return DiditVerificationProvider(webhook_secret=get_settings().didit_webhook_secret)
+    settings = get_settings()
+    return DiditVerificationProvider(
+        webhook_secret=settings.didit_webhook_secret,
+        api_key=settings.didit_api_key,
+        workflow_id=settings.didit_workflow_id,
+        base_url=settings.didit_base_url,
+    )
 
 
 def build_paystack() -> PaystackPaymentProvider:
@@ -37,6 +43,11 @@ def get_account_name_resolver() -> AccountNameResolver:
     if settings.account_lookup_provider == "flutterwave":
         return FlutterwaveAccountNameResolver(secret_key=settings.flutterwave_secret_key)
     return PaystackAccountNameResolver(secret_key=settings.paystack_secret_key)
+
+
+def get_verification_router() -> RegionRouter:
+    """FastAPI dependency for the KYC endpoints. Tests replace it with a fake provider."""
+    return get_region_router()
 
 
 # Webhooks arrive per provider (each provider has its own URL), not per country.

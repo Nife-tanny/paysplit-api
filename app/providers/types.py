@@ -16,13 +16,61 @@ class KycCheckStatus(StrEnum):
 
     The user-facing status from the PRD (Not started, In progress, Pending review,
     Action required, Approved, Rejected, Re-verification required) is derived
-    from this in stage 3.
+    from KycSessionState in app/services/kyc.py.
     """
 
     PENDING = "pending"
     IN_REVIEW = "in_review"
     APPROVED = "approved"
     REJECTED = "rejected"
+
+
+class KycSessionState(StrEnum):
+    """Where one verification session stands, in provider-neutral words.
+
+    The Scope's four statuses (above) can't tell "the user walked away, start again"
+    apart from "the user is still busy": both are just "pending". The PRD needs that
+    difference (In progress vs Action required), so each adapter also reports one of
+    these states. Every provider's wording maps onto this one list.
+    """
+
+    OPEN = "open"  # created or in progress: the user can continue on the hosted page
+    NEEDS_USER_ACTION = "needs_user_action"  # the provider asks the user to resubmit something
+    IN_REVIEW = "in_review"  # waiting for a manual review
+    APPROVED = "approved"
+    REJECTED = "rejected"  # declined for who the person is (e.g. liveness failed): not just a typo
+    # Declined because the BVN/NIN lookup failed (number not found, details don't match, registry
+    # down). Final for THIS session, but the user can fix it and retry with a new session.
+    LOOKUP_FAILED = "lookup_failed"
+    CLOSED = "closed"  # abandoned or expired before a decision: a new session is needed
+    APPROVAL_EXPIRED = "approval_expired"  # was approved, but the approval has expired
+
+    @property
+    def check_status(self) -> KycCheckStatus:
+        """The Scope's four-value status for this state."""
+        if self is KycSessionState.APPROVED:
+            return KycCheckStatus.APPROVED
+        if self in (KycSessionState.REJECTED, KycSessionState.LOOKUP_FAILED):
+            return KycCheckStatus.REJECTED
+        if self is KycSessionState.IN_REVIEW:
+            return KycCheckStatus.IN_REVIEW
+        return KycCheckStatus.PENDING
+
+    @property
+    def is_decided(self) -> bool:
+        """A final decision for this session (approved, rejected or lookup failed)."""
+        return self in (KycSessionState.APPROVED, KycSessionState.REJECTED, KycSessionState.LOOKUP_FAILED)
+
+
+class KycDeclineReason(StrEnum):
+    """Why a session was declined, in provider-neutral words (no personal data)."""
+
+    ID_NOT_FOUND = "id_not_found"  # no record for that BVN/NIN: probably a wrong number
+    DETAILS_MISMATCH = "details_mismatch"  # record found, but name / date of birth don't match
+    PROVIDER_UNAVAILABLE = "provider_unavailable"  # the registry couldn't be reached: not the user's fault
+    LIVENESS_FAILED = "liveness_failed"  # the selfie check failed (possible spoof)
+    FACE_MISMATCH = "face_mismatch"  # the selfie doesn't match the face on record
+    OTHER = "other"  # declined for a reason the provider didn't detail (age, fraud signals...)
 
 
 class TransferStatus(StrEnum):
@@ -68,15 +116,29 @@ class KycSession:
     provider: str
     provider_session_id: str
     hosted_url: str  # the provider's page where the user does BVN/NIN + liveness
-    status: KycCheckStatus
+    state: KycSessionState
+    provider_status: str  # the provider's own word, kept for support and debugging
+    expires_at: datetime | None = None
+
+    @property
+    def status(self) -> KycCheckStatus:
+        return self.state.check_status
 
 
 @dataclass(frozen=True)
 class KycResult:
+    """The provider's current answer for one session (from get_status)."""
+
     provider: str
     provider_session_id: str
-    status: KycCheckStatus
-    reason: str | None = None  # safe, non-PII explanation (e.g. "liveness failed")
+    state: KycSessionState
+    provider_status: str
+    user_reference: str | None = None  # the internal user id we sent when starting
+    reason: KycDeclineReason | None = None  # only for declined sessions
+
+    @property
+    def status(self) -> KycCheckStatus:
+        return self.state.check_status
 
 
 @dataclass(frozen=True)

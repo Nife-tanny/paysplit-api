@@ -28,6 +28,7 @@ from app.providers.email import EmailSender
 from app.providers.registry import get_email_sender
 from app.services.audit import RequestContext
 from app.services.auth import AccountKind
+from app.services.eligibility import RestrictedAction, ensure_allowed
 
 DbSession = Annotated[Session, Depends(get_db)]
 Mailer = Annotated[EmailSender, Depends(get_email_sender)]
@@ -112,3 +113,17 @@ def get_current_admin(
 
 CurrentUser = Annotated[AuthenticatedUser, Depends(get_current_user)]
 CurrentAdmin = Annotated[AuthenticatedAdmin, Depends(get_current_admin)]
+
+
+def require_eligible(action: RestrictedAction):  # noqa: ANN201
+    """Dependency for endpoints that execute or move money (FR-06).
+
+    Usage (stages 4-7):  `current: Annotated[AuthenticatedUser, Depends(require_eligible(RestrictedAction.RUN_SPLIT))]`
+    It runs on the server for every request, so calling the API directly can't skip it.
+    """
+
+    def dependency(current: CurrentUser) -> AuthenticatedUser:
+        ensure_allowed(current.account, action)
+        return current
+
+    return dependency

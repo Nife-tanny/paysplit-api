@@ -12,3 +12,4 @@ psycopg[binary]==3.3.10
 argon2-cffi==25.1.0
 pyjwt==2.15.1
 email-validator==2.4.0
+phonenumbers==9.0.45

@@ -6,6 +6,7 @@ from sqlalchemy import Boolean, CheckConstraint, DateTime, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, Timestamps, UUIDPrimaryKey
+from app.models.kyc import KYC_STATUS_SQL, KycStatus
 
 
 class User(UUIDPrimaryKey, Timestamps, Base):
@@ -13,6 +14,10 @@ class User(UUIDPrimaryKey, Timestamps, Base):
     __table_args__ = (
         # Emails are stored lower-case so "Ada@x.com" and "ada@x.com" are the same account.
         CheckConstraint("email = lower(email)", name="email_lowercase"),
+        CheckConstraint(f"kyc_status IN ({KYC_STATUS_SQL})", name="kyc_status_valid"),
+        # ISO 3166-1 alpha-2 (e.g. "NG") and E.164 phone numbers (e.g. "+2348031234567").
+        CheckConstraint("country IS NULL OR country ~ '^[A-Z]{2}$'", name="country_code"),
+        CheckConstraint("phone_e164 IS NULL OR phone_e164 ~ '^[+][1-9][0-9]{6,14}$'", name="phone_e164_format"),
     )
 
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
@@ -28,6 +33,29 @@ class User(UUIDPrimaryKey, Timestamps, Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+    # --- Profile (FR-03), set in stage 3 ---
+    country: Mapped[str | None] = mapped_column(String(2))
+    phone_e164: Mapped[str | None] = mapped_column(String(16))
+    profile_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    # --- Verification (FR-05) ---
+    # A copy of the newest verification's status, kept on the user so every
+    # restricted endpoint can check eligibility without extra queries. It is only
+    # ever changed by app/services/kyc.py, in the same transaction as the verification.
+    kyc_status: Mapped[str] = mapped_column(
+        String(30), nullable=False, default=KycStatus.NOT_STARTED.value, server_default=KycStatus.NOT_STARTED.value
+    )
+    kyc_status_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    kyc_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     @property
     def is_email_verified(self) -> bool:
         return self.email_verified_at is not None
+
+    @property
+    def has_profile(self) -> bool:
+        return self.country is not None and self.phone_e164 is not None
+
+    @property
+    def is_kyc_approved(self) -> bool:
+        return self.kyc_status == KycStatus.APPROVED.value

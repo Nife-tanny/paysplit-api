@@ -42,3 +42,14 @@ def test_access_log_never_contains_query_string_tokens(api, outbox, capsys) -> N
 def test_email_and_phone_fields_are_redacted() -> None:
     out = _redact({"event": "x", "email": "a@b.com", "to_email": "a@b.com", "phone": "080"})
     assert out["email"] == out["to_email"] == out["phone"] == REDACTED
+
+
+def test_outgoing_http_request_urls_are_not_logged() -> None:
+    """httpx would log full URLs (an account lookup URL holds the account number) at INFO."""
+    import logging
+
+    from app.core.logging import configure_logging
+
+    configure_logging("INFO")
+    assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
+    assert not logging.getLogger("httpcore").isEnabledFor(logging.INFO)

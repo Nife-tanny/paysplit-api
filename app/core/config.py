@@ -78,6 +78,14 @@ class Settings(BaseSettings):
     didit_api_key: SecretStr | None = None
     didit_workflow_id: str | None = None
     didit_webhook_secret: SecretStr | None = None
+    didit_base_url: str = "https://verification.didit.me"
+
+    # --- KYC rules ---
+    # Where Didit sends the user's browser after the hosted flow. Empty = PaySplit's own
+    # GET /v1/kyc/return page on base_url (a simple "you can close this page" answer).
+    kyc_callback_url: str | None = None
+    # Each Nigerian BVN/NIN lookup costs money on a live account, so attempts are capped.
+    kyc_max_attempts: int = 5
 
     # --- Brevo (transactional email over HTTPS; SMTP ports are blocked on Render free) ---
     brevo_api_key: SecretStr | None = None

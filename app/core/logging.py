@@ -68,6 +68,11 @@ def redact_sensitive_fields(
 def configure_logging(level: str = "INFO") -> None:
     """Set up JSON logs on stdout (Render collects stdout as the service log)."""
     logging.basicConfig(format="%(message)s", stream=sys.stdout, level=level.upper())
+    # httpx logs every outgoing request URL at INFO. Those URLs can hold personal data
+    # (e.g. an account-lookup query string carries the account number), and they bypass
+    # the redaction below because they are plain text, so only warnings are let through.
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,  # adds request_id set by middleware
