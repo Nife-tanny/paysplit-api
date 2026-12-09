@@ -53,7 +53,17 @@ from app.core.rate_limit import limiter  # noqa: E402
 from app.providers.email import InMemoryEmailSender  # noqa: E402
 from app.providers.registry import get_email_sender  # noqa: E402
 
-TABLES = ["audit_logs", "auth_sessions", "one_time_tokens", "users", "admins"]
+TABLES = [
+    "ledger_entries",
+    "ledger_transactions",
+    "ledger_accounts",
+    "wallets",
+    "audit_logs",
+    "auth_sessions",
+    "one_time_tokens",
+    "users",
+    "admins",
+]
 
 
 @pytest.fixture

@@ -120,3 +120,55 @@ This log feeds the tool-choice writeup.
 ## 2026-12-09 — Tests run against real PostgreSQL
 - **Decision**: database tests use `TEST_DATABASE_URL` (local Postgres or a throwaway database; GitHub Actions starts a Postgres service container). The suite runs every migration down and up once, then empties the tables before each test. It refuses to run if the database name doesn't contain `test`, never falls back to `DATABASE_URL`, and never reads `.env` for anything else.
 - **Why**: locking, unique constraints, the audit trigger and JSONB are PostgreSQL behaviour; SQLite would give false confidence. Concurrency tests (5 simultaneous duplicate sign-ups, 5 simultaneous refreshes with one token) need a real database.
+
+---
+
+# Stage 2: ledger + wallets
+
+## 2026-12-09 — Double-entry ledger with three tables; balances are never stored
+- **Decision**: `ledger_accounts` (buckets of money), `ledger_transactions` (one movement, with a unique `reference`) and `ledger_entries` (the debit and credit lines). A wallet's or salary account's balance is always the sum of its entries; there is no `balance` column anywhere.
+- **Accounts**: per user a `user_salary` account (unallocated salary); per wallet a `user_wallet` account; system accounts `provider_cash` (money PaySplit holds at the payment provider, an **asset**) and `payouts_in_transit` (money taken from a user for a bank transfer the provider hasn't confirmed, a **liability**). Users' accounts are liabilities: money PaySplit owes them.
+- **Movements** (each has its own `kind`, so history can tell them apart, FR-27): salary receipt = debit provider_cash / credit user_salary; wallet allocation = debit user_salary / credit user_wallet; wallet→salary (FR-11) = the reverse; beneficiary transfer (stage 7) = debit user_salary / credit payouts_in_transit, then on success debit payouts_in_transit / credit provider_cash, or on failure a reversal.
+- **Why**: the Scope grades "every movement balanced; balances derived from the ledger, not mutated in place; immutable entries". If balances were a column, one missed update would silently disagree with history. Summing entries can't disagree, by definition.
+- **Cost / trade-off**: summing on every read is slower as entries grow. Fine at our scale (indexed by account). The usual next step is a balance snapshot table rebuilt from entries, kept as a cache, never as the truth.
+- **Alternatives**: a `balance` column updated in place (simple, but exactly what the Scope rules out); single-entry "transactions with +/- amounts" (can't prove money wasn't created); an external ledger service like TigerBeetle or Formance (excellent, but another system to host and explain in 3 days).
+
+## 2026-12-09 — The database enforces the ledger rules, not just the Python code
+- **Decision**: PostgreSQL itself refuses (1) any UPDATE or DELETE on transactions and entries (trigger, same function as the audit log); (2) any transaction whose debits ≠ credits, or with fewer than two entries, checked at COMMIT by a deferred constraint trigger; (3) zero or negative amounts (CHECK); (4) an entry whose currency differs from its account's (composite foreign key on `(account_id, currency)`); (5) a second transaction with the same reference (UNIQUE); (6) reversing a transaction twice (UNIQUE `reverses_transaction_id`).
+- **Why**: "defence in depth". The ledger service already checks all of this, but a future bug, a script, or someone with database access could bypass the service. The tests write raw SQL on purpose to prove each guard works.
+- **Note**: a *deferred* trigger runs at commit, not per row, because entries are inserted one at a time and are only balanced once all are in.
+
+## 2026-12-09 — Corrections are reversals, never edits
+- **Decision**: `reverse_transaction()` posts the mirror image of a transaction (debits ↔ credits) as a new `reversal` transaction linked to the original. A transaction can be reversed once; a reversal can't be reversed (post a new movement instead). Reversals must pass the balance check too: you can't reverse a salary the user already allocated.
+- **Why**: FR-27 ("reversals and refunds create corresponding entries rather than silently overwriting history"). Stage 7 uses this for failed transfers: the money returns to the salary account, and both the attempt and its reversal stay visible.
+
+## 2026-12-09 — Concurrency: row locks in a fixed order + unique references
+- **Decision**: before posting, the service locks every account involved with `SELECT ... FOR UPDATE`, always sorted by id, then reads balances, checks them and inserts. The reference is checked after locking (repeat → return the existing transaction), and the insert uses `ON CONFLICT DO NOTHING` as a second safety net. The caller commits, so a business record (e.g. a split run) and its postings are saved together or not at all.
+- **Why**: without the lock, two requests could both read "₦10 available" and both spend ₦6. Sorting the locks means two postings on the same pair of accounts queue up instead of deadlocking (each waiting for the other forever). Proven by tests that fire 5 parallel requests: 5 × ₦3 allocations from ₦10 → exactly 3 succeed; 5 identical salary notifications → 1 receipt; 5 reversals → 1.
+- **Alternatives**: SERIALIZABLE isolation (correct too, but failed transactions must be retried by the caller, harder to explain); optimistic version columns (needs a stored balance, which we don't have); an application-level mutex (doesn't work across processes).
+
+## 2026-12-09 — Idempotency for money lives in the ledger reference
+- **Decision**: every posting needs a `reference` that names the movement (e.g. `salary:<provider reference>`, later `split:<run id>:<rule id>`). The same reference with the same lines returns the existing transaction (`created=False`); the same reference with different lines is refused (`409 reference_conflict`).
+- **Why**: FR-28's "no duplicate execution" becomes a database guarantee: a duplicate webhook or a retried job can't post twice. The client-facing `Idempotency-Key` header (for "Run Now") comes in stage 6, where the first client POST that moves money appears; stage 2 has no such endpoint.
+
+## 2026-12-09 — Wallets: archive instead of delete; refuse while holding money
+- **Decision**: `DELETE /v1/wallets/{id}` sets `deleted_at` on the wallet and `closed_at` on its ledger account; it never removes rows. It answers `409 wallet_not_empty` (with the balance) while the wallet holds money, and the refusal is audited. A closed account refuses new postings. The delete locks the wallet's ledger account first, so it can't race an allocation (tested: delete and allocate at the same instant, 10 rounds, never a deleted wallet with money in it). Deleting twice returns 204 both times.
+- **Why**: FR-09 ("a Wallet with a non-zero balance or pending transactions cannot be silently deleted"), project rule "deleting never deletes history".
+- **Open question for Nife**: with no FR-11 endpoint yet, a funded wallet can't be emptied, so it can't be deleted. Options in the stage 2 recap.
+
+## 2026-12-09 — Wallet rules and limits
+- **Decision**: names 1–60 characters, unique per user among active wallets, ignoring case (a partial unique index on `lower(name)`); categories exactly as FR-09; `target_amount_kobo` optional, a strict integer between 1 and 10,000,000,000,000 kobo (₦100 bn), so `1500.5`, `"1500"` and `true` are rejected; at most 20 active wallets per user (the user row is locked during create so the count stays exact); create is rate-limited (30/min per IP). Wallets are allowed before KYC (FR-06).
+- **Why**: duplicate names would make split rules and history confusing; the limit and rate limit stop scripted abuse; strict integers keep floats out of money from the very first request.
+- **Target progress**: `floor(balance × 100 / target)`, capped at 100, with `reached` and `remaining`. Integer maths only.
+
+## 2026-12-09 — Other user's wallet → 404, not 403
+- **Decision**: every wallet query filters by the caller's user id, so another user's wallet id answers `404 not_found`.
+- **Why**: a 403 would confirm the id exists (a small information leak). OWASP calls this "broken object level authorization"; the test suite checks GET, PATCH, DELETE and activity for it.
+
+## 2026-12-09 — Money in responses: integer kobo + currency + display string
+- **Decision**: every amount is `{"amount_kobo": 150000, "currency": "NGN", "formatted": "₦1,500.00"}`. Clients compute with `amount_kobo` only; `formatted` is built with integer `divmod`, never floats.
+- **Lists**: `limit` (1–100, default 20) + `offset`, answer `{"data": [...], "pagination": {"limit", "offset", "total"}}`. Offset pagination is simple and fine for small lists; cursor pagination would be the upgrade for long transaction histories (stage 9 can revisit).
+
+## 2026-12-09 — Admin ledger integrity check
+- **Decision**: `GET /v1/admin/ledger/integrity` re-adds the whole ledger: every transaction balanced, total debits = total credits, no user account below zero, and provider cash = what PaySplit owes users. Audited. Stage 8's scheduler will run the same function and alert on a mismatch; stage 7 will compare `provider_cash` with the provider's real balance (reconciliation).
+- **Why**: the brief asks that "amounts always reconcile". The database already prevents most problems; this proves it on demand, and a test shows it catches corruption written with the triggers switched off.
