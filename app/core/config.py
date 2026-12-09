@@ -70,9 +70,10 @@ class Settings(BaseSettings):
     flutterwave_public_key: SecretStr | None = None
     flutterwave_encryption_key: SecretStr | None = None
 
-    # Which provider answers "whose account is this?" for beneficiaries (FR-12).
-    # Paystack for now: Flutterwave's test-mode lookup returns 503 (see docs/decisions.md).
-    account_lookup_provider: Literal["paystack", "flutterwave"] = "paystack"
+    # Who answers "whose account is this?" for beneficiaries (FR-12), and who is asked when
+    # the first one can't answer. Nife's decision (stage 4): Flutterwave first, Paystack fallback.
+    account_lookup_provider: Literal["paystack", "flutterwave"] = "flutterwave"
+    account_lookup_fallback: Literal["paystack", "flutterwave", "none"] = "paystack"
 
     # --- Didit (KYC sandbox) ---
     didit_api_key: SecretStr | None = None

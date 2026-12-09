@@ -7,11 +7,11 @@ gets back something that fits the port, without importing the adapter.
 from functools import lru_cache
 
 from app.core.config import get_settings
-from app.providers.account_lookup import AccountNameResolver
+from app.providers.account_lookup import AccountNameResolver, FallbackAccountNameResolver
 from app.providers.brevo import BrevoEmailSender
 from app.providers.didit import DiditVerificationProvider
 from app.providers.email import EmailSender
-from app.providers.flutterwave import FlutterwaveAccountNameResolver
+from app.providers.flutterwave import FlutterwaveAccountNameResolver, FlutterwavePaymentProvider
 from app.providers.payments import PaymentProvider
 from app.providers.paystack import PaystackAccountNameResolver, PaystackPaymentProvider
 from app.providers.router import RegionRouter
@@ -32,17 +32,35 @@ def build_paystack() -> PaystackPaymentProvider:
     return PaystackPaymentProvider(secret_key=get_settings().paystack_secret_key)
 
 
+def build_flutterwave() -> FlutterwavePaymentProvider:
+    return FlutterwavePaymentProvider(secret_key=get_settings().flutterwave_secret_key)
+
+
 @lru_cache
 def get_region_router() -> RegionRouter:
-    return RegionRouter(verification={"NG": build_didit}, payments={"NG": build_paystack})
+    # Nigeria: Didit for KYC, Flutterwave for salary accounts and payouts (decided Dec 9).
+    return RegionRouter(verification={"NG": build_didit}, payments={"NG": build_flutterwave})
+
+
+def _lookup_adapter(name: str) -> AccountNameResolver:
+    settings = get_settings()
+    if name == "flutterwave":
+        return FlutterwaveAccountNameResolver(secret_key=settings.flutterwave_secret_key)
+    return PaystackAccountNameResolver(secret_key=settings.paystack_secret_key)
 
 
 def get_account_name_resolver() -> AccountNameResolver:
-    """Beneficiary account lookup (FR-12). Switch with ACCOUNT_LOOKUP_PROVIDER=paystack|flutterwave."""
+    """Beneficiary account lookup (FR-12): ACCOUNT_LOOKUP_PROVIDER first, then ACCOUNT_LOOKUP_FALLBACK."""
     settings = get_settings()
-    if settings.account_lookup_provider == "flutterwave":
-        return FlutterwaveAccountNameResolver(secret_key=settings.flutterwave_secret_key)
-    return PaystackAccountNameResolver(secret_key=settings.paystack_secret_key)
+    names = [settings.account_lookup_provider]
+    if settings.account_lookup_fallback not in ("none", settings.account_lookup_provider):
+        names.append(settings.account_lookup_fallback)
+    return FallbackAccountNameResolver([_lookup_adapter(name) for name in names])
+
+
+def get_payment_router() -> RegionRouter:
+    """FastAPI dependency for endpoints that need the payment provider (bank list, stage 5+)."""
+    return get_region_router()
 
 
 def get_verification_router() -> RegionRouter:

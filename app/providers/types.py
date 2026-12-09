@@ -152,6 +152,7 @@ class ResolvedAccount:
     account_name: str
     account_number: str
     bank_code: str
+    provider: str | None = None  # which lookup provider answered (set by the fallback chain)
 
 
 @dataclass(frozen=True)

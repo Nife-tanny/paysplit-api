@@ -79,7 +79,7 @@ def _detail(view: WalletView) -> WalletDetail:
         total_allocated=Money.of(view.total_allocated_kobo, currency),
         total_moved_to_salary=Money.of(view.total_moved_to_salary_kobo, currency),
         pending=Money.of(0, currency),
-        split_rule_id=None,
+        split_rule_id=view.split_rule_id,
     )
 
 
@@ -175,7 +175,8 @@ def update_wallet(
     responses={**AUTH_ERRORS, **E404, **E409},
     summary="Delete (archive) a wallet (FR-09)",
     description=(
-        "Refused with `409 wallet_not_empty` while the wallet holds money. A deleted wallet keeps its "
+        "Refused with `409 wallet_not_empty` while the wallet holds money, and with "
+        "`409 destination_has_rule` while a split rule still points at it. A deleted wallet keeps its "
         "history: it can still be read (and listed with `include_deleted=true`) but accepts no money."
     ),
 )

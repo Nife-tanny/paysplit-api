@@ -70,7 +70,7 @@ class WalletDetail(WalletSummary):
         description="Money on its way in or out and not available yet. Always 0 today: wallet movements are instant."
     )
     split_rule_id: uuid.UUID | None = Field(
-        None, description="The wallet's split rule, if any (one per wallet). Split rules arrive in stage 4."
+        None, description="The wallet's split rule, if any (one per wallet, FR-09)."
     )
 
 

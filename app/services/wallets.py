@@ -7,7 +7,8 @@
 - A wallet belongs to one user. Every lookup filters by the caller's user id,
   so asking for someone else's wallet gives 404 (we don't even confirm it exists).
 - "Deleting" archives the wallet (sets deleted_at) and closes its ledger account.
-  It is refused while the wallet holds money, and history is never removed.
+  It is refused while the wallet holds money or a split rule still points at it,
+  and history is never removed.
 """
 
 import uuid
@@ -21,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import AppError
 from app.db.base import utcnow
 from app.models.ledger import LedgerAccount, LedgerEntry, LedgerTransaction, Side, TransactionKind
+from app.models.split_rule import SplitRule
 from app.models.user import User
 from app.models.wallet import Wallet, WalletCategory
 from app.services import audit, ledger
@@ -48,6 +50,12 @@ class WalletView:
     balance_kobo: int
     total_allocated_kobo: int = 0
     total_moved_to_salary_kobo: int = 0
+    split_rule_id: uuid.UUID | None = None
+
+
+def rule_id_for(db: Session, wallet_id: uuid.UUID) -> uuid.UUID | None:
+    """The wallet's split rule (at most one, FR-09), ignoring deleted rules."""
+    return db.scalar(select(SplitRule.id).where(SplitRule.wallet_id == wallet_id, SplitRule.deleted_at.is_(None)))
 
 
 def _audit(db: Session, ctx: RequestContext, action: str, user_id: uuid.UUID, wallet_id: uuid.UUID, **details: Any):
@@ -133,6 +141,7 @@ def get_wallet(db: Session, user_id: uuid.UUID, wallet_id: uuid.UUID) -> WalletV
         - totals.get((allocation, Side.DEBIT.value), 0),
         total_moved_to_salary_kobo=totals.get((to_salary, Side.DEBIT.value), 0)
         - totals.get((to_salary, Side.CREDIT.value), 0),
+        split_rule_id=rule_id_for(db, wallet.id),
     )
 
 
@@ -207,6 +216,18 @@ def delete_wallet(db: Session, ctx: RequestContext, user_id: uuid.UUID, wallet_i
     if wallet.is_deleted:  # another request deleted it while we waited for the lock
         db.rollback()
         return
+
+    # A split rule still sending money here must be deleted first (stage 4), so a rule
+    # can never point at an archived wallet.
+    rule_id = rule_id_for(db, wallet.id)
+    if rule_id is not None:
+        db.rollback()
+        raise AppError(
+            "destination_has_rule",
+            "A split rule still sends money to this wallet. Delete the rule first.",
+            status_code=409,
+            details={"split_rule_id": str(rule_id)},
+        )
 
     balance_kobo = ledger.balance(db, account.id)
     if balance_kobo != 0:
