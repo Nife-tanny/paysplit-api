@@ -46,7 +46,7 @@ from app.providers.types import (
     WebhookEvent,
     WebhookEventType,
 )
-from app.services import audit
+from app.services import audit, notifications
 from app.services.audit import SYSTEM_CONTEXT, RequestContext
 
 logger = get_logger(__name__)
@@ -357,8 +357,58 @@ def apply_result(
             "user_status_to": new_status,
         },
     )
+    if old_status != new_status:
+        _notify_status(db, user, verification, KycStatus(new_status))
     logger.info("kyc_status_changed", source=source, from_state=current.value, to_state=new_state.value)
     return "applied"
+
+
+# What the user is told when their verification status changes (FR-24 "verification result").
+# No identity data: never the BVN/NIN, the name on record or the provider's raw answer.
+_STATUS_NOTICES: dict[KycStatus, tuple[str, str]] = {
+    KycStatus.APPROVED: (
+        "You're verified",
+        "Your identity verification was approved. You can now activate split rules, get your salary "
+        "account and send transfers.",
+    ),
+    KycStatus.ACTION_REQUIRED: (
+        "Your verification needs attention",
+        "We couldn't finish verifying your identity.",
+    ),
+    KycStatus.REJECTED: (
+        "Your verification was not approved",
+        "Your identity verification was not approved, so salary collection, split rules and transfers stay "
+        "locked. You can start a new verification if you have attempts left, or contact support.",
+    ),
+    KycStatus.PENDING_REVIEW: (
+        "Your verification is being reviewed",
+        "Your identity verification is being checked by a person. We'll tell you as soon as there's a result.",
+    ),
+    KycStatus.REVERIFICATION_REQUIRED: (
+        "Please verify your identity again",
+        "Your earlier verification is no longer valid. Start a new verification to keep using salary "
+        "collection, split rules and transfers.",
+    ),
+}
+
+
+def _notify_status(db: Session, user: User, verification: KycVerification, status: KycStatus) -> None:
+    notice = _STATUS_NOTICES.get(status)
+    if notice is None:  # not_started / in_progress: nothing to tell
+        return
+    title, body = notice
+    if status is KycStatus.ACTION_REQUIRED:
+        reason = reason_message(verification)
+        body = f"{body} {reason}" if reason else f"{body} Start a new verification to try again."
+    notifications.notify_safely(
+        db,
+        user_id=user.id,
+        kind="verification_result",
+        title=title,
+        body=body,
+        dedupe_key=f"kyc:{verification.id}:{status.value}",
+        data={"kyc_status": status.value, "reason": verification.decline_reason},
+    )
 
 
 def _sync_user_status(db: Session, user: User) -> tuple[str, str]:

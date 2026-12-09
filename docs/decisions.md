@@ -407,3 +407,15 @@ This log feeds the tool-choice writeup.
 - **Test vs live**: admin pay-ins are counted apart from real salary on the admin dashboard and flagged `test_payin` (FR-32).
 - **Pay-in preview** uses the real split planner (`split_planner.plan`) with the user's active rules, so what the admin reviews is exactly what the split will do. It never moves money.
 - **No separate admin settings store**: FR-33 asks for name, phone and password management only; those live on the admin record. Settings that change platform behaviour (limits, retry counts) stay in environment variables, so they're reviewed in code, not toggled at runtime.
+
+## 2026-12-09 — Notification emails go through an outbox (stage 11)
+- **Decision**: a notification row is written in the same transaction as the event it describes and carries its email status (`pending` → `sending` → `sent`/`failed`, or `skipped`). Emails are sent after the response by a background task and by the scheduler's `notification_emails` job; claims use `FOR UPDATE SKIP LOCKED` plus a 10-minute lease; failed sends retry (1, 5, 15, 60 min), giving up after 5.
+- **Why**: an email provider outage must never undo or delay a money change, and must never lose the email either. Writing the row with the event means "notified" and "happened" can't disagree; UNIQUE (user, dedupe key) means a duplicate webhook can't email twice. Notification writes from money code run in a SAVEPOINT, so even a notification bug can't block a payment (FR-24: preferences/notifications don't change transactions).
+- **Alternatives**: send the email inside the request (slow, and an outage would fail the webhook → provider retries); a message queue such as Redis/Celery (another service to host; Render free has none).
+- **Delivery guarantee**: at least once. A worker that crashes after Brevo accepted the email but before recording it would send again after the lease. Rare, and better than losing a security notice.
+
+## 2026-12-09 — Which notifications are mandatory (stage 11)
+- **Decision**: mandatory (always emailed): new sign-in alerts, verification results, and a transfer that finally failed (money the user meant to send didn't arrive; they must act). Optional (default on, can be turned off): salary received, split results, insufficient funds, transfer retrying, receipts, reminders, monthly summary. In-app notifications are always kept for every kind; preferences only switch emails.
+- **Why**: FR-24 distinguishes "mandatory security, legal, compliance and service notices" from optional ones. *Alternative*: let users turn everything off (they could miss a stolen-password alert or a failed rent payment).
+- **New-device rule**: a sign-in alerts when no session in the last 90 days had the same user agent AND IP address. The first sign-in after sign-up isn't alerted (nothing to compare). Cost: an extra alert when a phone changes network. *Alternative*: alert on every sign-in (noisy, users learn to ignore it).
+- **Retry notices**: one `transfer_retrying` per transfer, not per retry, so a flaky bank can't flood the inbox.

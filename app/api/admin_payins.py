@@ -15,7 +15,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response
 from starlette.concurrency import run_in_threadpool
 
 from app.api.auth import E401, E403
-from app.api.deps import Ctx, CurrentAdmin, DbSession
+from app.api.deps import Ctx, CurrentAdmin, DbSession, Mailer
 from app.core.errors import AppError, ErrorResponse
 from app.core.logging import get_logger
 from app.core.rate_limit import RateLimit
@@ -27,7 +27,7 @@ from app.providers.types import Money as ProviderMoney
 from app.providers.types import ProviderError
 from app.schemas.common import Money, PageParams, Pagination, page_params
 from app.schemas.salary import AdminPayinRequest, AdminSalaryPaymentListResponse, AdminSalaryPaymentResponse
-from app.services import payins, payouts
+from app.services import notifications, payins, payouts
 
 router = APIRouter(prefix="/v1/admin/salary-payins", tags=["Admin salary pay-ins"])
 logger = get_logger(__name__)
@@ -155,6 +155,7 @@ async def check_payin(
     ctx: Ctx,
     payment_router: PaymentRouter,
     background: BackgroundTasks,
+    mailer: Mailer,
 ) -> AdminSalaryPaymentResponse:
     admin_id = current.account.id
     payment = await run_in_threadpool(payins.get_payment, db, payment_id)
@@ -172,6 +173,7 @@ async def check_payin(
     outcome = await run_in_threadpool(payins.apply_admin_check, db, ctx, admin_id, result)
     # The credit may have produced a split with beneficiary transfers: send them after answering.
     background.add_task(payouts.process_due_in_background, payment_router.payments_for)
+    background.add_task(notifications.deliver_in_background, mailer)
     payment = await run_in_threadpool(payins.get_payment, db, payment_id)
     return await run_in_threadpool(_response, payment, outcome.outcome)
 

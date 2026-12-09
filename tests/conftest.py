@@ -54,6 +54,7 @@ from app.providers.email import InMemoryEmailSender  # noqa: E402
 from app.providers.registry import get_email_sender  # noqa: E402
 
 TABLES = [
+    "notification_preferences",
     "notifications",
     "scheduler_runs",
     "payout_attempts",
