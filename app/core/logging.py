@@ -1,0 +1,83 @@
+"""Structured (JSON) logging with automatic redaction of sensitive fields.
+
+Structured logs are key=value records instead of free text, so a log search
+can filter on fields like request_id or path.
+
+The redaction step runs on EVERY log record before it is written. Any field
+whose name looks sensitive (password, token, bvn, account_number, ...) is
+replaced with '[REDACTED]'. This is a safety net: we still avoid logging PII
+in the first place, but if someone forgets, the secret never reaches the log.
+"""
+
+import logging
+import re
+import sys
+from collections.abc import MutableMapping
+from typing import Any
+
+import structlog
+
+# A key is sensitive if it CONTAINS one of these (e.g. "new_password", "access_token").
+SENSITIVE_SUBSTRINGS: tuple[str, ...] = (
+    "password",
+    "secret",
+    "token",
+    "authorization",
+    "api_key",
+    "apikey",
+    "account_number",
+    "database_url",
+)
+# Short words are matched as whole words only, so "nin" hides "nin" and "user_nin"
+# but not "warning" or "running".
+SENSITIVE_WORDS: frozenset[str] = frozenset({"bvn", "nin", "pin", "otp", "cvv", "card", "dsn"})
+REDACTED = "[REDACTED]"
+
+
+def _is_sensitive(key: str) -> bool:
+    lowered = key.lower()
+    if any(marker in lowered for marker in SENSITIVE_SUBSTRINGS):
+        return True
+    words = re.split(r"[^a-z0-9]+", lowered)
+    return any(word in SENSITIVE_WORDS for word in words)
+
+
+def _redact(value: Any) -> Any:
+    """Walk dicts and lists so nested sensitive fields are also hidden."""
+    if isinstance(value, dict):
+        return {k: (REDACTED if _is_sensitive(str(k)) else _redact(v)) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_redact(v) for v in value]
+    return value
+
+
+def redact_sensitive_fields(
+    _logger: Any, _method_name: str, event_dict: MutableMapping[str, Any]
+) -> MutableMapping[str, Any]:
+    """structlog processor: hide sensitive keys anywhere in the log record."""
+    for key in list(event_dict.keys()):
+        if key == "event":
+            continue
+        event_dict[key] = REDACTED if _is_sensitive(key) else _redact(event_dict[key])
+    return event_dict
+
+
+def configure_logging(level: str = "INFO") -> None:
+    """Set up JSON logs on stdout (Render collects stdout as the service log)."""
+    logging.basicConfig(format="%(message)s", stream=sys.stdout, level=level.upper())
+    structlog.configure(
+        processors=[
+            structlog.contextvars.merge_contextvars,  # adds request_id set by middleware
+            structlog.processors.add_log_level,
+            structlog.processors.TimeStamper(fmt="iso", utc=True),
+            redact_sensitive_fields,
+            structlog.processors.JSONRenderer(),
+        ],
+        wrapper_class=structlog.make_filtering_bound_logger(logging.getLevelName(level.upper())),
+        logger_factory=structlog.PrintLoggerFactory(),
+        cache_logger_on_first_use=True,
+    )
+
+
+def get_logger(name: str | None = None) -> structlog.stdlib.BoundLogger:
+    return structlog.get_logger(name)
