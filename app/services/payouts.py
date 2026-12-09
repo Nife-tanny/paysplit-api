@@ -36,11 +36,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import anyio
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.logging import get_logger
 from app.db.base import utcnow
@@ -59,7 +61,8 @@ from app.providers.types import (
     TransferStatus,
     WebhookEvent,
 )
-from app.services import audit, ledger, webhook_events
+from app.schemas.common import format_kobo
+from app.services import audit, ledger, notifications, webhook_events
 from app.services.audit import SYSTEM_CONTEXT, RequestContext
 from app.services.eligibility import blocker_for
 from app.services.split_planner import overall_status
@@ -239,6 +242,83 @@ def _refresh_execution(db: Session, execution: SplitExecution, now: datetime) ->
         execution.completed_at = now
 
 
+# --- Notifications (stage 11). Bank name + last 4 digits only, never the full account number,
+# and never the provider's raw error text (it can contain anything).
+
+
+def _where(payout: Payout) -> str:
+    return f"{payout.destination_name} ({payout.bank_name}, account ending {payout.account_number[-4:]})"
+
+
+def _notify_receipt(db: Session, payout: Payout, allocation: SplitAllocation, now: datetime) -> None:
+    """FR-24 "receipt for each successful disbursement"."""
+    amount = format_kobo(payout.amount_kobo, payout.currency)
+    transaction_id = allocation.ledger_transaction_id
+    when = now.astimezone(ZoneInfo(get_settings().timezone)).strftime("%d %b %Y, %H:%M")
+    notifications.notify_safely(
+        db,
+        user_id=payout.user_id,
+        kind="transfer_receipt",
+        title=f"Receipt: {amount} sent to {payout.destination_name}",
+        body="\n".join(
+            [
+                f"{amount} was sent to {_where(payout)} on {when} (Lagos time).",
+                f"Account name: {payout.account_name}.",
+                f"Reference: {payout.reference}.",
+                f"Download the receipt: GET /v1/transactions/{transaction_id}/receipt.pdf",
+            ]
+        ),
+        dedupe_key=f"payout:{payout.id}:success",
+        data={
+            "payout_id": str(payout.id),
+            "transaction_id": str(transaction_id),
+            "amount_kobo": payout.amount_kobo,
+            "receipt_url": f"/v1/transactions/{transaction_id}/receipt.pdf",
+        },
+    )
+
+
+def _notify_failed(db: Session, payout: Payout) -> None:
+    """Scope "transfer failed" (mandatory: money the user meant to send didn't arrive)."""
+    amount = format_kobo(payout.amount_kobo, payout.currency)
+    tries = f"{payout.attempt_count} attempt{'s' if payout.attempt_count != 1 else ''}"
+    notifications.notify_safely(
+        db,
+        user_id=payout.user_id,
+        kind="transfer_failed",
+        title=f"Transfer to {payout.destination_name} failed: money returned",
+        body="\n".join(
+            [
+                f"We couldn't send {amount} to {_where(payout)} after {tries}.",
+                "The money is back in your salary account: nothing was lost.",
+                "Check the beneficiary's details, then use Run Now to send it again, or contact support.",
+            ]
+        ),
+        dedupe_key=f"payout:{payout.id}:failed",
+        data={"payout_id": str(payout.id), "amount_kobo": payout.amount_kobo, "attempts": payout.attempt_count},
+    )
+
+
+def _notify_retrying(db: Session, payout: Payout) -> None:
+    """Scope "transfer retrying". Once per transfer (not once per retry), so a flaky bank can't spam."""
+    amount = format_kobo(payout.amount_kobo, payout.currency)
+    notifications.notify_safely(
+        db,
+        user_id=payout.user_id,
+        kind="transfer_retrying",
+        title=f"Transfer to {payout.destination_name} is being retried",
+        body="\n".join(
+            [
+                f"The transfer of {amount} to {_where(payout)} didn't go through on the first try.",
+                f"PaySplit will retry it automatically (up to {payout.max_attempts} attempts). The money stays set "
+                "aside; you don't need to do anything. If every attempt fails, it goes back to your salary account.",
+            ]
+        ),
+        dedupe_key=f"payout:{payout.id}:retrying",
+        data={"payout_id": str(payout.id), "amount_kobo": payout.amount_kobo, "max_attempts": payout.max_attempts},
+    )
+
+
 def _finalize_success(db: Session, payout: Payout, fee_kobo: int, now: datetime) -> str:
     execution = _lock_execution(db, payout.split_execution_id)
     allocation = db.get(SplitAllocation, payout.split_allocation_id)
@@ -269,6 +349,7 @@ def _finalize_success(db: Session, payout: Payout, fee_kobo: int, now: datetime)
     allocation.status = AllocationStatus.SUCCESSFUL.value
     _refresh_execution(db, execution, now)
     _audit(db, SYSTEM_CONTEXT, "payout.succeeded", payout, fee_kobo=fee_kobo)
+    _notify_receipt(db, payout, allocation, now)
     logger.info("payout_succeeded", payout_id=str(payout.id), attempts=payout.attempt_count)
     return "succeeded"
 
@@ -298,6 +379,7 @@ def _finalize_failed(db: Session, payout: Payout, now: datetime, code: str, reas
     execution.allocated_to_beneficiaries_kobo -= payout.amount_kobo
     _refresh_execution(db, execution, now)
     _audit(db, SYSTEM_CONTEXT, "payout.failed", payout, reason_code=code)
+    _notify_failed(db, payout)
     logger.warning("payout_failed", payout_id=str(payout.id), reason_code=code, attempts=payout.attempt_count)
     return "failed"
 
@@ -312,6 +394,7 @@ def _after_failed_attempt(db: Session, payout: Payout, now: datetime, code: str,
     payout.status = PayoutStatus.RETRYING.value
     payout.next_action_at = now + RETRY_DELAYS[min(payout.attempt_count - 1, len(RETRY_DELAYS) - 1)]
     _audit(db, SYSTEM_CONTEXT, "payout.retry_scheduled", payout, reason_code=code)
+    _notify_retrying(db, payout)
     return "retry_scheduled"
 
 
@@ -693,10 +776,11 @@ async def handle_transfer_webhook(db: Session, provider: PaymentProvider, event:
     """A transfer webhook is a HINT: the body is never trusted, Flutterwave is asked directly."""
     reference = event.data.get("reference")
     if not reference:
-        return "ignored_no_reference"
+        return await anyio.to_thread.run_sync(webhook_events.record_unmatched, db, event, "unmatched_no_reference")
     found = await anyio.to_thread.run_sync(_find_send, db, provider.name, str(reference))
     if found is None:
-        return "ignored_unknown_transfer"
+        # Signed by the provider but not one of our transfers (e.g. one made in the dashboard).
+        return await anyio.to_thread.run_sync(webhook_events.record_unmatched, db, event, "unmatched")
     if await anyio.to_thread.run_sync(_already_recorded, db, event):
         return "duplicate"  # answered without spending a proxy request
     try:

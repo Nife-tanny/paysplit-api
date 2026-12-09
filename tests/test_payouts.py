@@ -174,8 +174,8 @@ def test_a_webhook_body_is_never_trusted(
     # A webhook claims success, but Flutterwave itself still says pending: nothing changes.
     assert transfer_webhook(api, payout.reference, "SUCCESSFUL").json()["outcome"] == "pending"
     assert the_payout(db).status == "pending"
-    # A webhook for a reference we never created is ignored (200, so it isn't retried forever).
-    assert transfer_webhook(api, "psout_not_ours").json()["outcome"] == "ignored_unknown_transfer"
+    # A webhook for a reference we never created is recorded as unmatched (200, so it isn't retried forever).
+    assert transfer_webhook(api, "psout_not_ours", transfer_id=556).json()["outcome"] == "unmatched"
     # And without the secret hash it is refused.
     forged = api.post("/webhooks/flutterwave", content=b"{}", headers={"content-type": "application/json"})
     assert forged.status_code == 401

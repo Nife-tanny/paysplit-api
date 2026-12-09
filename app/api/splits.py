@@ -14,7 +14,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response
 from starlette.concurrency import run_in_threadpool
 
 from app.api.auth import E401, E403
-from app.api.deps import AuthenticatedUser, Ctx, CurrentAdmin, CurrentUser, DbSession, require_eligible
+from app.api.deps import AuthenticatedUser, Ctx, CurrentAdmin, CurrentUser, DbSession, Mailer, require_eligible
 from app.core.errors import ErrorResponse
 from app.core.rate_limit import RateLimit
 from app.models.split import AllocationStatus, ExecutionStatus, ExecutionTrigger, SkipReason, SplitExecution
@@ -42,7 +42,7 @@ from app.schemas.splits import (
     WalletMoveRequest,
     WalletMoveResponse,
 )
-from app.services import payouts, splits
+from app.services import notifications, payouts, splits
 from app.services.eligibility import RestrictedAction
 from app.services.split_planner import PlannedAllocation
 
@@ -249,6 +249,7 @@ async def run_now(
     idempotency_key: IdempotencyKey,
     payment_router: Annotated[RegionRouter, Depends(get_payment_router)],
     background: BackgroundTasks,
+    mailer: Mailer,
 ) -> ExecutionDetail:
     user_id = current.account.id
     execution, created = await run_in_threadpool(
@@ -259,6 +260,7 @@ async def run_now(
     else:
         # Send this run's beneficiary transfers right after answering (the response shows them pending).
         background.add_task(payouts.process_due_in_background, payment_router.payments_for)
+        background.add_task(notifications.deliver_in_background, mailer)
     return await run_in_threadpool(_detail, db, execution)
 
 

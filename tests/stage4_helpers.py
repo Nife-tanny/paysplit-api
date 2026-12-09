@@ -31,6 +31,7 @@ from app.providers.types import (
     Bank,
     CollectionAccount,
     Money,
+    PayinNotFound,
     PayinResult,
     PayinStatus,
     ProviderError,
@@ -203,7 +204,7 @@ class FakePayments(PaymentProvider):
         if self.verify_fail:
             raise ProviderError("fake outage")
         if provider_transaction_id not in self.payins:
-            raise ProviderError("no such transaction")
+            raise PayinNotFound("no such transaction")  # like Flutterwave's "No transaction was found"
         return self.payins[provider_transaction_id]
 
     async def find_payin(self, reference: str) -> PayinResult | None:

@@ -131,6 +131,17 @@ class Settings(BaseSettings):
     brevo_api_key: SecretStr | None = None
     brevo_sender_email: str | None = None
 
+    # --- Scheduler (stage 8) ---
+    # Shared secret for POST /v1/internal/scheduler/tick. The GitHub Actions schedule sends it in
+    # the X-Scheduler-Token header (repo secret SCHEDULER_TOKEN). Empty = the tick endpoint answers
+    # 503 scheduler_not_configured: it is never open to the public. Use 32+ random characters.
+    scheduler_token: SecretStr | None = None
+    # Daily and monthly jobs (reminders, summary, integrity check) don't run before this hour, Lagos
+    # time, so nobody gets a reminder at 1 AM. Jobs that move money run on every tick, any hour.
+    scheduler_daily_hour: int = 8
+    # "Upcoming split" reminder: sent when the expected salary date is this many days away or fewer.
+    reminder_days_ahead: int = 2
+
     # --- Observability ---
     sentry_dsn: SecretStr | None = None
 
@@ -160,6 +171,7 @@ class Settings(BaseSettings):
         "brevo_api_key",
         "brevo_sender_email",
         "sentry_dsn",
+        "scheduler_token",
         mode="before",
     )
     @classmethod

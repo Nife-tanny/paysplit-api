@@ -12,12 +12,17 @@ from app.api import (
     admin_auth,
     admin_ledger,
     admin_payins,
+    admin_views,
     auth,
     beneficiaries,
+    dashboard,
     health,
+    history,
     kyc,
+    notifications,
     payouts,
     salary,
+    scheduler,
     split_rules,
     splits,
     users,
@@ -71,8 +76,51 @@ the rest stays in the salary account). Run Now is preview first (`POST /v1/split
 then confirm with the preview token. History: `GET /v1/splits`. Wallet money can be moved back with
 `POST /v1/wallets/{id}/move-to-salary` (FR-11).
 
+**Scheduler and notifications**: background jobs (missed splits, pay-in and payout reconciliation, daily ledger
+integrity check, upcoming-split reminders, monthly summary) run on `POST /v1/internal/scheduler/tick`, called every 10
+minutes by an external schedule with the `X-Scheduler-Token` header; admins can run them with
+`POST /v1/admin/scheduler/run` and see runs at `GET /v1/admin/scheduler/runs`.
+
+**Notifications** (in-app + email): new sign-in, verification result, salary received, split executed (full or partial),
+insufficient funds, transfer retrying / failed, a receipt per successful transfer, upcoming split, monthly summary.
+`GET /v1/notifications` (filter by `kind`, `category`, `unread_only`), mark read. Emails are queued with the event and
+sent right after (retried if the email provider fails). `GET/PATCH /v1/me/notification-preferences` turns optional
+emails off; security and service notices (new sign-in, verification result, failed transfer) are always sent.
+
+**History, statements, dashboard**: `GET /v1/transactions` lists every money movement from the ledger (filters:
+type, status, wallet, beneficiary, dates, search); `GET /v1/transactions/{id}/receipt` (+ `.pdf`) for successful ones;
+`GET /v1/statements?from=&to=&format=json|csv|pdf` with running balance; `GET /v1/dashboard` and `GET /v1/balances`;
+`POST /v1/me/export` downloads all your data (password required).
+
 **Rate limits**: sensitive endpoints answer `429` with a `Retry-After` header when called too often.
 """
+
+
+# Shown as section headings in /docs, in the order a user meets them (onboarding -> money -> admin).
+OPENAPI_TAGS = [
+    {"name": "Health", "description": "Liveness check (used by Render and the keep-alive schedule)."},
+    {"name": "Auth", "description": "Sign up, verify email, sign in, refresh, sessions, password reset (FR-01)."},
+    {"name": "Me", "description": "Profile, onboarding progress, eligibility and limits, expected salary date."},
+    {"name": "Identity verification (KYC)", "description": "BVN or NIN + liveness on Didit's hosted page (FR-04-06)."},
+    {"name": "Wallets", "description": "Internal savings pots, balances from the ledger (FR-09-11)."},
+    {"name": "Beneficiaries", "description": "External bank accounts with account-name lookup (FR-12-13)."},
+    {"name": "Split rules", "description": "Draft, review, activate, pause; priority 1-10 (FR-14-17)."},
+    {"name": "Salary account", "description": "Flutterwave static virtual account and received salary (FR-07)."},
+    {"name": "Splits", "description": "Automatic splits, Run Now (preview, then confirm), history (FR-18-20)."},
+    {"name": "Payouts", "description": "Bank transfers to beneficiaries, with every attempt (FR-28)."},
+    {"name": "Transactions", "description": "History, receipts and statements from the ledger (FR-22-23)."},
+    {"name": "Dashboard", "description": "Dashboard, balances and data export (FR-21)."},
+    {"name": "Notifications", "description": "In-app notifications, monthly summary, preferences."},
+    {"name": "Webhooks", "description": "Signed provider callbacks (Flutterwave, Didit). Not for API clients."},
+    {"name": "Scheduler", "description": "Machine-to-machine tick (X-Scheduler-Token)."},
+    {"name": "Admin auth", "description": "Separate admin sign-in; admins are created only by a CLI script (FR-29)."},
+    {"name": "Admin views", "description": "Users, salary transactions, platform numbers (FR-30-31, FR-33)."},
+    {"name": "Admin salary pay-ins", "description": "Test-mode pay-ins to verified users (FR-32)."},
+    {"name": "Admin splits", "description": "Every split run with its breakdown (FR-32)."},
+    {"name": "Admin payouts", "description": "Transfers, setup check, reconcile one transfer."},
+    {"name": "Admin scheduler", "description": "Run background jobs now and see their history."},
+    {"name": "Admin ledger", "description": "Ledger integrity check (FR-27)."},
+]
 
 
 def create_app() -> FastAPI:
@@ -93,6 +141,9 @@ def create_app() -> FastAPI:
         title=settings.app_name,
         version=__version__,
         description=API_DESCRIPTION,
+        openapi_tags=OPENAPI_TAGS,
+        # "Try it out" in /docs calls this deployment (Render sets RENDER_EXTERNAL_URL).
+        servers=[{"url": settings.base_url, "description": "This deployment"}],
         # Every endpoint documents the shared error shape.
         responses={422: {"model": ErrorResponse, "description": "Validation error"}},
     )
@@ -116,6 +167,14 @@ def create_app() -> FastAPI:
     app.include_router(splits.admin_router)
     app.include_router(payouts.router)
     app.include_router(payouts.admin_router)
+    app.include_router(notifications.router)
+    app.include_router(notifications.summary_router)
+    app.include_router(scheduler.internal_router)
+    app.include_router(scheduler.admin_router)
+    app.include_router(dashboard.router)
+    app.include_router(history.router)
+    app.include_router(history.statements_router)
+    app.include_router(admin_views.router)
 
     get_logger(__name__).info("app_started", environment=settings.environment, version=__version__)
     return app

@@ -84,3 +84,7 @@ services:
         sync: false
       - key: SENTRY_DSN
         sync: false
+      # Shared secret for the scheduler tick (stage 8). Put the SAME value in GitHub > Settings >
+      # Secrets and variables > Actions > Secrets > SCHEDULER_TOKEN. Empty = the tick answers 503.
+      - key: SCHEDULER_TOKEN
+        sync: false

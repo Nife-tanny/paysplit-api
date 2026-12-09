@@ -250,6 +250,14 @@ class ProviderError(Exception):
     """The provider could not be reached or returned an unexpected error."""
 
 
+class PayinNotFound(ProviderError):  # noqa: N818
+    """The provider answered clearly that this transaction does not exist (not an outage).
+
+    Retrying will never change that answer, so a webhook naming it is recorded as unmatched
+    and answered 200 instead of 503.
+    """
+
+
 class TransferNotSent(ProviderError):  # noqa: N818
     """We are CERTAIN the provider did not create the transfer (nothing was sent, or it refused before
     creating anything). Safe to try again. Different from a plain ProviderError (e.g. a timeout after
@@ -265,6 +273,14 @@ class TransferNotSent(ProviderError):  # noqa: N818
 
 class InvalidWebhookSignature(Exception):
     """The webhook's signature did not match: it may be forged, so it is rejected."""
+
+
+class MalformedWebhook(Exception):  # noqa: N818
+    """The signature was VALID but the body can't be read (not JSON, wrong shape).
+
+    It really came from the provider, so it is recorded and answered 200: asking the provider to
+    send the same broken body again would never help.
+    """
 
 
 class WebhookNotConfigured(Exception):

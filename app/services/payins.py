@@ -21,7 +21,7 @@ After a credit is committed, the automatic split runs (services/splits.py).
 import hashlib
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select, text
@@ -34,7 +34,8 @@ from app.db.base import utcnow
 from app.models.salary import PaymentSource, PaymentStatus, SalaryAccount, SalaryAccountStatus, SalaryPayment
 from app.models.user import User
 from app.providers.types import PayinResult, PayinStatus, WebhookEvent
-from app.services import audit, ledger, limits, splits, webhook_events
+from app.schemas.common import format_kobo
+from app.services import audit, ledger, limits, notifications, splits, webhook_events
 from app.services.audit import SYSTEM_CONTEXT, RequestContext
 
 logger = get_logger(__name__)
@@ -157,7 +158,40 @@ def apply_payin(db: Session, result: PayinResult, *, confirmed_by: str) -> Payin
         target_id=payment.id,
         details={"amount_kobo": amount, "fee_kobo": fee, "source": payment.source, "held": hold},
     )
+    _notify_received(db, payment, hold)
     return PayinOutcome("credited", payment.id)
+
+
+def _notify_received(db: Session, payment: SalaryPayment, hold: str | None) -> None:
+    """FR-24 "salary received". Written in the credit's own transaction (once per payment)."""
+    amount = format_kobo(payment.amount_kobo, payment.currency)
+    lines = [f"{amount} arrived in your PaySplit salary account."]
+    if payment.fee_kobo:
+        lines.append(f"The provider's collection fee was {format_kobo(payment.fee_kobo, payment.currency)}.")
+    if payment.source == PaymentSource.ADMIN_PAYIN.value:
+        lines.append("This is a sandbox test pay-in started by a PaySplit admin, not a real salary.")
+    if hold:
+        why = "your identity isn't verified" if hold == "user_not_verified" else "it is above your pay-in limit"
+        lines.append(
+            f"It is held for review and won't be split automatically, because {why}. "
+            "Nothing is lost: it stays in your salary account."
+        )
+    else:
+        lines.append("Your active split rules run automatically now. You'll get the split result next.")
+    notifications.notify_safely(
+        db,
+        user_id=payment.user_id,
+        kind="salary_received",
+        title=f"Salary received: {amount}",
+        body="\n".join(lines),
+        dedupe_key=f"salary:{payment.id}",
+        data={
+            "salary_payment_id": str(payment.id),
+            "amount_kobo": payment.amount_kobo,
+            "test_payin": payment.source == PaymentSource.ADMIN_PAYIN.value,
+            "held": hold is not None,
+        },
+    )
 
 
 def _payment_id_for(db: Session, result: PayinResult) -> uuid.UUID | None:
@@ -168,6 +202,23 @@ def _payment_id_for(db: Session, result: PayinResult) -> uuid.UUID | None:
             SalaryPayment.status == PaymentStatus.CONFIRMED.value,
         )
     )
+
+
+def replay_if_recorded(db: Session, event: WebhookEvent) -> PayinOutcome | None:
+    """A repeat delivery of an event we already recorded: answer "duplicate" WITHOUT asking the provider.
+
+    Flutterwave re-sends events it thinks failed. Answering those from our own records means a
+    provider outage can't turn an already-processed event into a 503 (and yet another retry).
+    The split is re-run (a no-op if it already ran) in case the first delivery was interrupted.
+    """
+    record = webhook_events.find(db, event.provider, event.dedupe_key)
+    db.rollback()  # end the read transaction
+    if record is None:
+        return None
+    payment_id = record.target_id if record.target_type == "salary_payment" else None
+    outcome = PayinOutcome("duplicate", payment_id)
+    _split_after_credit(db, outcome)
+    return outcome
 
 
 def handle_webhook(db: Session, event: WebhookEvent, result: PayinResult) -> PayinOutcome:
@@ -314,6 +365,44 @@ def apply_admin_check(db: Session, ctx: RequestContext, admin_id: uuid.UUID, res
         outcome = PayinOutcome("duplicate", outcome.payment_id)
     _split_after_credit(db, outcome)
     return outcome
+
+
+def apply_reconciled(db: Session, result: PayinResult) -> PayinOutcome:
+    """The scheduler asked the provider about a pending pay-in and got an answer (stage 8).
+    Same path as the admin "check" button, but the actor is the system."""
+    outcome = apply_payin(db, result, confirmed_by="reconcile")
+    audit.record(
+        db,
+        SYSTEM_CONTEXT,
+        "system.salary_payin_reconciled",
+        actor_type="system",
+        target_type="salary_payment",
+        target_id=outcome.payment_id,
+        details={"outcome": outcome.outcome},
+    )
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        outcome = PayinOutcome("duplicate", outcome.payment_id)
+    _split_after_credit(db, outcome)
+    return outcome
+
+
+def pending_admin_payins(db: Session, *, created_before: datetime, limit: int) -> list[tuple[uuid.UUID, str, str]]:
+    """(payment id, reference, user country) of admin pay-ins still waiting for the provider."""
+    rows = db.execute(
+        select(SalaryPayment.id, SalaryPayment.reference, User.country)
+        .join(User, User.id == SalaryPayment.user_id)
+        .where(
+            SalaryPayment.source == PaymentSource.ADMIN_PAYIN.value,
+            SalaryPayment.status == PaymentStatus.PENDING.value,
+            SalaryPayment.created_at < created_before,
+        )
+        .order_by(SalaryPayment.created_at)
+        .limit(limit)
+    ).all()
+    return [(payment_id, reference or "", country or "NG") for payment_id, reference, country in rows]
 
 
 def get_payment(db: Session, payment_id: uuid.UUID) -> SalaryPayment:

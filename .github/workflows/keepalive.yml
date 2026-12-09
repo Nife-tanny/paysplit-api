@@ -1,22 +1,25 @@
-# Keeps the free Render instance awake and reports if the live API is down.
+# Keeps the free Render instance awake AND drives the PaySplit scheduler (stage 8).
 #
-# Why: a free Render web service sleeps after 15 minutes with no traffic, and
-# the next request then waits about a minute. A sleeping service can miss or
-# delay Paystack/Didit webhooks. Pinging /health every 10 minutes keeps it awake.
-# One always-on free service uses ~744 of Render's 750 free hours per month.
+# Why GitHub Actions: Render's free plan has no cron jobs and the service sleeps after 15 idle
+# minutes. This workflow runs every 10 minutes, which (1) keeps the service awake so webhooks
+# are answered quickly, and (2) calls the protected tick endpoint so background jobs run:
+# missed splits, pay-in and payout reconciliation, the daily ledger check, upcoming-split
+# reminders and the monthly summary. See docs/scheduler.md.
 #
-# Setup: GitHub repo > Settings > Secrets and variables > Actions > Variables tab >
-# New repository variable: PAYSPLIT_BASE_URL = https://<your-service>.onrender.com
-# Scheduled workflows only run from the default branch (main).
-name: Keep alive
+# Setup (GitHub repo > Settings > Secrets and variables > Actions):
+# - Variables tab: PAYSPLIT_BASE_URL = https://<your-service>.onrender.com
+# - Secrets tab:   SCHEDULER_TOKEN   = the same random value as SCHEDULER_TOKEN on Render
+# Scheduled workflows only run from the default branch (main). GitHub may start them a few
+# minutes late; every job catches up on the next tick, so a late or skipped tick loses nothing.
+name: Keep alive and scheduler tick
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "3-59/10 * * * *"
   workflow_dispatch:
 
 jobs:
-  ping:
+  tick:
     runs-on: ubuntu-latest
     steps:
       - name: Ping /health
@@ -29,3 +32,15 @@ jobs:
           fi
           # Retry for ~2 minutes so a cold start doesn't count as an outage.
           curl --fail --silent --show-error --retry 6 --retry-delay 20 --retry-all-errors --max-time 60 "$BASE_URL/health"
+      - name: Scheduler tick
+        env:
+          BASE_URL: ${{ vars.PAYSPLIT_BASE_URL }}
+          SCHEDULER_TOKEN: ${{ secrets.SCHEDULER_TOKEN }}
+        run: |
+          if [ -z "$BASE_URL" ] || [ -z "$SCHEDULER_TOKEN" ]; then
+            echo "PAYSPLIT_BASE_URL or SCHEDULER_TOKEN is not set yet; skipping the tick."
+            exit 0
+          fi
+          # The token travels in a header over HTTPS; GitHub masks secrets in the log.
+          curl --fail-with-body --silent --show-error --max-time 120 -X POST \
+            -H "X-Scheduler-Token: $SCHEDULER_TOKEN" "$BASE_URL/v1/internal/scheduler/tick"

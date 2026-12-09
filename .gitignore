@@ -18,3 +18,6 @@ htmlcov/
 .vscode/
 .idea/
 .DS_Store
+
+# Smoke test logs (scripts/smoke_test.py)
+smoke-test-*.log
