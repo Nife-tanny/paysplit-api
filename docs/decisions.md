@@ -108,9 +108,9 @@ This log feeds the tool-choice writeup.
 - **Why**: an action and its record are saved together or not at all, and history can't be rewritten even by buggy code. The same trigger function will protect the ledger in stage 2.
 - **Logged so far**: sign-up (and duplicates), email verified, verification resent, login success/failure, account locked, session revoked, refresh-token reuse, password reset requested/completed, password changed/failed change, admin created.
 
-## 2026-12-09 — Email delivery: Brevo works (pending Nife's inbox/spam check)
-- **Result**: Brevo's API accepted the test email and the real verification email sent by the app, and Brevo's event log reports both as **delivered** (accepted by the receiving mail server). "Delivered" doesn't say inbox vs spam: the sender is a Gmail address, which Brevo flags as not DMARC-compliant, so Gmail may file it as spam. **Nife checks inbox and spam in the morning.**
-- **Fallback if it's lost or always in spam**: Mailtrap's email-testing sandbox (on the Scope's list). It only needs a new adapter behind the `EmailSender` port (`app/providers/email.py`) and a change in `registry.py`.
+## 2026-12-09 — Email delivery: Brevo works (confirmed in the inbox)
+- **Result**: Brevo's API accepted the test email and the real verification email sent by the app, and Brevo's event log reports both as **delivered** (accepted by the receiving mail server). "Delivered" doesn't say inbox vs spam: the sender is a Gmail address, which Brevo flags as not DMARC-compliant, so Gmail may file it as spam. **Confirmed by Nife (Dec 9): all 5 test emails landed in the Gmail inbox, not spam.** No fallback needed.
+- **Fallback kept in reserve**: Mailtrap's email-testing sandbox (on the Scope's list) would only need a new adapter behind the `EmailSender` port (`app/providers/email.py`) and a change in `registry.py`.
 - **Detail**: emails are sent in a background task after the response, so a slow or failing provider doesn't slow down or break sign-up; failures are logged (template + reason, never the address) and the user can request another email.
 
 ## 2026-12-09 — Keep tokens and personal data out of logs
