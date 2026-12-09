@@ -97,6 +97,13 @@ Calls the real sandboxes and prints only statuses (never keys). Results and what
   unbalanced transactions and duplicate references; postings lock accounts in a fixed order so
   parallel requests can't overspend. Corrections are reversal transactions.
 - **Wallets** are archived, not deleted, and can't be archived while they hold money.
+- **Onboarding + KYC**: profile (country + mobile number validated for that country, stored in
+  E.164), then BVN-or-NIN + liveness on Didit's hosted page. PaySplit never sees or stores the
+  identity number. Results arrive by signed webhook (stored once per event; late, duplicate and
+  out-of-order events can't move a decided status back) or by `POST /v1/kyc/refresh`. Until KYC is
+  approved, configuration works but every money action answers `403 kyc_required`, enforced on
+  the server. Tiered limits (unverified vs verified) are in `app/services/limits.py`.
+  Guide: [`docs/kyc.md`](docs/kyc.md).
 - **Audit log** rows are written in the same transaction as the action, and a database
   trigger forbids changing or deleting them.
 - **Secrets** come only from environment variables, are typed as `SecretStr` so they don't
@@ -107,15 +114,15 @@ Calls the real sandboxes and prints only statuses (never keys). Results and what
 ```
 app/
   main.py              FastAPI app (entry point: uvicorn app.main:app)
-  api/                 HTTP routes (health, webhooks, auth, admin auth, me) + deps.py (who is calling?)
+  api/                 HTTP routes (health, webhooks, auth, admin, me/profile, kyc, wallets) + deps.py
   core/                settings, logging, errors, middleware, security (passwords/JWT), rate limiting
   db/                  database engine, sessions, model base class
-  models/              database tables (users, admins, auth_sessions, one_time_tokens, audit_logs)
+  models/              database tables (users, auth, audit log, ledger, wallets, KYC, webhook events)
   schemas/             request/response shapes (validation rules live here)
-  services/            business logic (auth, audit, email content); no HTTP code
+  services/            business logic (auth, ledger, wallets, profile, kyc, eligibility, limits); no HTTP code
   providers/           ports (interfaces), normalized types, region router, adapters (Didit, Paystack, Brevo)
 migrations/            Alembic database migrations
-scripts/               sandbox_check.py (real sandbox calls), create_admin.py
+scripts/               sandbox_check.py (real sandbox calls), create_admin.py, kyc_simulate.py (sandbox KYC result)
 tests/                 pytest suite
 docs/                  decisions log, risk check, deploy and webhook guides
 prompts/               the prompt used for each build stage
@@ -131,8 +138,8 @@ Testing webhooks on your laptop with ngrok: [`docs/local-webhooks.md`](docs/loca
 
 0. Foundation, provider interfaces, CI, deploy config, sandbox risk check
 1. Database + auth (sign up, email verification, sessions, password reset, rate limiting, audit log, admin login)
-2. Double-entry ledger (kobo) + wallets ← *this stage*
-3. Profile + KYC via Didit + limits
+2. Double-entry ledger (kobo) + wallets
+3. Profile + KYC via Didit + limits ← *this stage*
 4. Beneficiaries (account lookup) + split rules + expected salary date
 5. Salary collection account + pay-in webhook + admin pay-in
 6. Split engine + Run Now

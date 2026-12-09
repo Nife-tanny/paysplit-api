@@ -8,7 +8,7 @@ import sentry_sdk
 from fastapi import FastAPI
 
 from app import __version__
-from app.api import admin_auth, admin_ledger, auth, health, users, wallets, webhooks
+from app.api import admin_auth, admin_ledger, auth, health, kyc, users, wallets, webhooks
 from app.core.config import get_settings
 from app.core.errors import ErrorResponse, register_error_handlers
 from app.core.logging import configure_logging, get_logger
@@ -33,6 +33,11 @@ reference. Balances are always calculated from the ledger, never stored or edite
 
 **Lists** are paginated with `limit` (1-100, default 20) and `offset`, and return
 `{"data": [...], "pagination": {"limit", "offset", "total"}}`.
+
+**Onboarding and verification**: sign up → verify email → `PUT /v1/me/profile` (country, phone) →
+`POST /v1/kyc/sessions` (BVN or NIN + liveness on the provider's page). Until KYC is `approved`,
+configuration is allowed but every action that executes or moves money answers `403 kyc_required`;
+`GET /v1/me/eligibility` explains what is blocked, why, and the limits for your tier.
 
 **Rate limits**: sensitive endpoints answer `429` with a `Retry-After` header when called too often.
 """
@@ -65,6 +70,7 @@ def create_app() -> FastAPI:
     app.include_router(webhooks.router)
     app.include_router(auth.router)
     app.include_router(users.router)
+    app.include_router(kyc.router)
     app.include_router(wallets.router)
     app.include_router(admin_auth.router)
     app.include_router(admin_ledger.router)

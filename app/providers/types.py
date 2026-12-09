@@ -16,13 +16,47 @@ class KycCheckStatus(StrEnum):
 
     The user-facing status from the PRD (Not started, In progress, Pending review,
     Action required, Approved, Rejected, Re-verification required) is derived
-    from this in stage 3.
+    from KycSessionState in app/services/kyc.py.
     """
 
     PENDING = "pending"
     IN_REVIEW = "in_review"
     APPROVED = "approved"
     REJECTED = "rejected"
+
+
+class KycSessionState(StrEnum):
+    """Where one verification session stands, in provider-neutral words.
+
+    The Scope's four statuses (above) can't tell "the user walked away, start again"
+    apart from "the user is still busy": both are just "pending". The PRD needs that
+    difference (In progress vs Action required), so each adapter also reports one of
+    these states. Every provider's wording maps onto this one list.
+    """
+
+    OPEN = "open"  # created or in progress: the user can continue on the hosted page
+    NEEDS_USER_ACTION = "needs_user_action"  # the provider asks the user to resubmit something
+    IN_REVIEW = "in_review"  # waiting for a manual review
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    CLOSED = "closed"  # abandoned or expired before a decision: a new session is needed
+    APPROVAL_EXPIRED = "approval_expired"  # was approved, but the approval has expired
+
+    @property
+    def check_status(self) -> KycCheckStatus:
+        """The Scope's four-value status for this state."""
+        if self is KycSessionState.APPROVED:
+            return KycCheckStatus.APPROVED
+        if self is KycSessionState.REJECTED:
+            return KycCheckStatus.REJECTED
+        if self is KycSessionState.IN_REVIEW:
+            return KycCheckStatus.IN_REVIEW
+        return KycCheckStatus.PENDING
+
+    @property
+    def is_decided(self) -> bool:
+        """Approved or rejected: a final decision for this session."""
+        return self in (KycSessionState.APPROVED, KycSessionState.REJECTED)
 
 
 class TransferStatus(StrEnum):
@@ -68,15 +102,28 @@ class KycSession:
     provider: str
     provider_session_id: str
     hosted_url: str  # the provider's page where the user does BVN/NIN + liveness
-    status: KycCheckStatus
+    state: KycSessionState
+    provider_status: str  # the provider's own word, kept for support and debugging
+    expires_at: datetime | None = None
+
+    @property
+    def status(self) -> KycCheckStatus:
+        return self.state.check_status
 
 
 @dataclass(frozen=True)
 class KycResult:
+    """The provider's current answer for one session (from get_status)."""
+
     provider: str
     provider_session_id: str
-    status: KycCheckStatus
-    reason: str | None = None  # safe, non-PII explanation (e.g. "liveness failed")
+    state: KycSessionState
+    provider_status: str
+    user_reference: str | None = None  # the internal user id we sent when starting
+
+    @property
+    def status(self) -> KycCheckStatus:
+        return self.state.check_status
 
 
 @dataclass(frozen=True)

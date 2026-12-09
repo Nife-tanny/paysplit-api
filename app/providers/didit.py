@@ -1,15 +1,18 @@
 """Didit adapter for the VerificationProvider port (Nigeria: BVN/NIN lookup + liveness).
 
-Flow (built in stage 3):
+Flow:
 1. start_kyc: POST https://verification.didit.me/v3/session/ with our workflow id
    and our internal user id as `vendor_data`. Didit returns a hosted `url`.
+   For the same workflow + vendor_data, Didit returns the user's UNFINISHED session
+   instead of creating a new one, so "start" doubles as "resume".
 2. The user opens that URL and completes BVN/NIN + liveness on Didit's page,
    so PaySplit never handles the raw BVN/NIN or face images.
 3. Didit sends a signed webhook with the decision; handle_webhook verifies it.
+   If a webhook is missed (Didit retries only twice), get_status asks
+   GET /v3/session/{id}/decision/ for the authoritative answer.
 
-Stage 0 status: handle_webhook is real (signature check + status mapping) so the
-deployed /webhooks/didit probe can prove delivery. start_kyc and get_status are
-stubs; a real session was created by scripts/sandbox_check.py.
+Only this file knows Didit's words ("Approved", "Kyc Expired", ...). Everything
+else sees KycSessionState / KycCheckStatus.
 """
 
 import json
@@ -18,37 +21,66 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 from pydantic import SecretStr
 
 from app.providers.signatures import hmac_hex, signatures_match
 from app.providers.types import (
+    IdentifierType,
     InvalidWebhookSignature,
     KycCheckStatus,
     KycResult,
     KycSession,
+    KycSessionState,
+    ProviderError,
     WebhookEvent,
     WebhookEventType,
     WebhookNotConfigured,
 )
 from app.providers.verification import VerificationProvider
 
+DIDIT_BASE_URL = "https://verification.didit.me"
+
 # Didit rejects nothing itself; WE reject webhooks older than 5 minutes so a
 # captured request can't be replayed later.
 MAX_WEBHOOK_AGE_SECONDS = 300
 
-# Didit's exact (case-sensitive) statuses -> our normalized provider status.
-STATUS_MAP: dict[str, KycCheckStatus] = {
-    "Approved": KycCheckStatus.APPROVED,
-    "Declined": KycCheckStatus.REJECTED,
-    "In Review": KycCheckStatus.IN_REVIEW,
+# Didit's exact (case-sensitive) session statuses -> our provider-neutral state.
+STATE_MAP: dict[str, KycSessionState] = {
+    "Not Started": KycSessionState.OPEN,
+    "In Progress": KycSessionState.OPEN,
+    "Awaiting User": KycSessionState.NEEDS_USER_ACTION,
+    "Resubmitted": KycSessionState.NEEDS_USER_ACTION,
+    "In Review": KycSessionState.IN_REVIEW,
+    "Approved": KycSessionState.APPROVED,
+    "Declined": KycSessionState.REJECTED,
+    "Abandoned": KycSessionState.CLOSED,
+    "Expired": KycSessionState.CLOSED,
+    "Kyc Expired": KycSessionState.APPROVAL_EXPIRED,
 }
 
 
+SESSION_WEBHOOK_TYPES = ("status.updated", "data.updated")
+
+
+def map_state(didit_status: str) -> KycSessionState | None:
+    """None for a status we don't know: the caller ignores it instead of guessing."""
+    return STATE_MAP.get(didit_status)
+
+
 def map_status(didit_status: str) -> KycCheckStatus:
-    # Not Started, In Progress, Awaiting User, Resubmitted, Abandoned, Expired,
-    # Kyc Expired are all "not decided yet" at provider level. Stage 3 turns the
-    # raw value into the user-facing status (e.g. Abandoned -> Action required).
-    return STATUS_MAP.get(didit_status, KycCheckStatus.PENDING)
+    """The Scope's four-value status. Unknown words count as "pending", never "approved"."""
+    state = map_state(didit_status)
+    return state.check_status if state else KycCheckStatus.PENDING
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def _whole_floats_to_int(value: Any) -> Any:
@@ -71,14 +103,100 @@ def canonical_json(payload: Any) -> bytes:
 class DiditVerificationProvider(VerificationProvider):
     name = "didit"
 
-    def __init__(self, webhook_secret: SecretStr | None = None) -> None:
+    def __init__(
+        self,
+        webhook_secret: SecretStr | None = None,
+        api_key: SecretStr | None = None,
+        workflow_id: str | None = None,
+        base_url: str = DIDIT_BASE_URL,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self._webhook_secret = webhook_secret
+        self._api_key = api_key
+        self._workflow_id = workflow_id
+        self._base_url = base_url
+        self._transport = transport  # tests pass a fake transport; production uses the network
 
-    async def start_kyc(self, user_reference: str, country: str) -> KycSession:
-        raise NotImplementedError("Built in stage 3")
+    async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        if self._api_key is None or not self._workflow_id:
+            raise ProviderError("Didit API key or workflow id is not configured")
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url,
+                headers={"x-api-key": self._api_key.get_secret_value()},
+                timeout=20,
+                transport=self._transport,
+            ) as client:
+                return await client.request(method, path, **kwargs)
+        except httpx.HTTPError as exc:
+            raise ProviderError("Didit could not be reached") from exc
+
+    @staticmethod
+    def _json(response: httpx.Response) -> dict[str, Any]:
+        if not response.headers.get("content-type", "").startswith("application/json"):
+            return {}
+        body = response.json()
+        return body if isinstance(body, dict) else {}
+
+    async def start_kyc(
+        self,
+        user_reference: str,
+        country: str,
+        *,
+        id_type: IdentifierType | None = None,
+        callback_url: str | None = None,
+    ) -> KycSession:
+        payload: dict[str, Any] = {
+            "workflow_id": self._workflow_id,
+            # Our internal user id (a random UUID): links the result to the user without
+            # sending Didit any personal data, and lets Didit resume an unfinished session.
+            "vendor_data": user_reference,
+            "metadata": {"country": country.upper()},
+        }
+        if id_type is not None:
+            # Didit documents this Nigeria-only field as a label: it is not compared,
+            # so it can't fail a verification. The number itself is typed on Didit's page.
+            payload["expected_details"] = {"identification_number_type": id_type.value.upper()}
+        if callback_url:
+            payload["callback"] = callback_url  # where Didit sends the user's browser afterwards
+
+        response = await self._request("POST", "/v3/session/", json=payload)
+        body = self._json(response)
+        state = map_state(str(body.get("status", "")))
+        if response.status_code != 201 or not body.get("session_id") or not body.get("url") or state is None:
+            # Only the status code goes in the error: Didit's body could echo our request.
+            raise ProviderError(f"Didit session creation failed (HTTP {response.status_code})")
+        return KycSession(
+            provider=self.name,
+            provider_session_id=str(body["session_id"]),
+            hosted_url=str(body["url"]),
+            state=state,
+            provider_status=str(body["status"]),
+            expires_at=_parse_iso(body.get("expires_at")),
+        )
 
     async def get_status(self, provider_session_id: str) -> KycResult:
-        raise NotImplementedError("Built in stage 3")
+        response = await self._request("GET", f"/v3/session/{provider_session_id}/decision/")
+        body = self._json(response)
+        raw_status = str(body.get("status", ""))
+        state = map_state(raw_status)
+        if response.status_code != 200 or state is None:
+            raise ProviderError(f"Didit decision lookup failed (HTTP {response.status_code})")
+        # The decision also holds the person's name, date of birth and ID details.
+        # We read the status and our own reference only, and keep nothing else.
+        return KycResult(
+            provider=self.name,
+            provider_session_id=provider_session_id,
+            state=state,
+            provider_status=raw_status,
+            user_reference=body.get("vendor_data"),
+        )
+
+    @staticmethod
+    def _is_session_event(payload: dict[str, Any]) -> bool:
+        # Didit also sends other event types (investigator reports, transactions...).
+        # Only session status/data events carry a verification result we act on.
+        return bool(payload.get("session_id")) and payload.get("webhook_type") in (None, *SESSION_WEBHOOK_TYPES)
 
     def handle_webhook(self, headers: Mapping[str, str], raw_body: bytes) -> WebhookEvent:
         if self._webhook_secret is None:
@@ -106,11 +224,12 @@ class DiditVerificationProvider(VerificationProvider):
             raise InvalidWebhookSignature("Didit signature mismatch")
 
         raw_status = str(payload.get("status", ""))
+        state = map_state(raw_status)
         created = payload.get("created_at") or payload.get("timestamp")
         occurred_at = datetime.fromtimestamp(created, UTC) if isinstance(created, int | float) else None
         return WebhookEvent(
             provider=self.name,
-            type=WebhookEventType.KYC_UPDATED if payload.get("session_id") else WebhookEventType.IGNORED,
+            type=WebhookEventType.KYC_UPDATED if self._is_session_event(payload) else WebhookEventType.IGNORED,
             # event_id stays the same across Didit's retries, so it identifies duplicates.
             dedupe_key=str(payload.get("event_id") or f"{payload.get('session_id')}:{raw_status}:{created}"),
             occurred_at=occurred_at,
@@ -119,6 +238,8 @@ class DiditVerificationProvider(VerificationProvider):
                 "vendor_data": payload.get("vendor_data"),  # our internal user id, not PII
                 "provider_status": raw_status,
                 "status": map_status(raw_status).value,
+                # None for a status we don't recognise: the KYC service then ignores the event.
+                "state": state.value if state else None,
                 "webhook_type": payload.get("webhook_type"),
                 "environment": payload.get("environment"),
             },

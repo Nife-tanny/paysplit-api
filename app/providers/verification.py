@@ -3,7 +3,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 
-from app.providers.types import KycResult, KycSession, WebhookEvent
+from app.providers.types import IdentifierType, KycResult, KycSession, WebhookEvent
 
 
 class VerificationProvider(ABC):
@@ -12,11 +12,20 @@ class VerificationProvider(ABC):
     name: str
 
     @abstractmethod
-    async def start_kyc(self, user_reference: str, country: str) -> KycSession:
-        """Create a verification session and return the hosted URL the user must open.
+    async def start_kyc(
+        self,
+        user_reference: str,
+        country: str,
+        *,
+        id_type: IdentifierType | None = None,
+        callback_url: str | None = None,
+    ) -> KycSession:
+        """Create (or resume) a verification session and return the hosted URL the user must open.
 
         `user_reference` is our internal, non-PII user id, so the provider never
         needs the user's email or name to link the result back to us.
+        `id_type` is the identifier the user said they will use (BVN or NIN). The
+        number itself is typed on the provider's page, never sent through PaySplit.
         """
 
     @abstractmethod

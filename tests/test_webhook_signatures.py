@@ -198,7 +198,8 @@ def test_webhook_endpoint_accepts_signed_request(client: TestClient) -> None:
     body = paystack_body()
     response = client.post("/webhooks/paystack", content=body, headers={"x-paystack-signature": paystack_sign(body)})
     assert response.status_code == 200
-    assert response.json() == {"received": True}
+    assert response.json()["received"] is True
+    assert response.json()["outcome"] is None  # payment events are only processed from stage 5
 
 
 def test_webhook_endpoint_unknown_provider_is_404(client: TestClient) -> None:
