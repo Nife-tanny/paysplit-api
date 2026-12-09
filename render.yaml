@@ -12,9 +12,15 @@ services:
     branch: main
     autoDeploy: true
     buildCommand: pip install -r requirements.txt
-    # --proxy-headers: Render sits in front of the app as a proxy; this lets the
-    # app see the real client IP (needed for rate limiting from stage 1).
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
+    # 1) `alembic upgrade head` applies any new database migrations (safe to run on
+    #    every start: already-applied ones are skipped). The free plan has no
+    #    pre-deploy command, so it runs here. If a migration fails, the app does not
+    #    start and Render keeps the previous version live.
+    # 2) --proxy-headers: Render sits in front of the app as a proxy; this lets the
+    #    app see the real client IP (used by rate limiting and the audit log).
+    # 3) --no-access-log: our own access log (app/core/middleware.py) logs the path
+    #    WITHOUT the query string, so email-verification tokens never reach the logs.
+    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*" --no-access-log
     healthCheckPath: /health
     envVars:
       - key: PYTHON_VERSION
@@ -23,6 +29,10 @@ services:
         value: production
       - key: LOG_LEVEL
         value: INFO
+      # Signs access tokens. Render generates a long random value once; you never see or type it.
+      # Changing it signs everyone out (all access tokens become invalid).
+      - key: JWT_SECRET_KEY
+        generateValue: true
       - key: DATABASE_URL
         sync: false
       - key: DATABASE_URL_POOLED

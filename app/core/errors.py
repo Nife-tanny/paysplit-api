@@ -43,12 +43,20 @@ class ErrorResponse(BaseModel):
 class AppError(Exception):
     """Raise this from business code for an expected, user-facing error."""
 
-    def __init__(self, code: str, message: str, status_code: int = 400, details: Any | None = None):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        status_code: int = 400,
+        details: Any | None = None,
+        headers: dict[str, str] | None = None,
+    ):
         super().__init__(message)
         self.code = code
         self.message = message
         self.status_code = status_code
         self.details = details
+        self.headers = headers
 
 
 # Maps HTTP status codes to stable, machine-readable error codes.
@@ -66,7 +74,12 @@ _HTTP_CODES: dict[int, str] = {
 
 
 def _error_json(
-    request: Request, status_code: int, code: str, message: str, details: Any | None = None
+    request: Request,
+    status_code: int,
+    code: str,
+    message: str,
+    details: Any | None = None,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     body = ErrorResponse(
         error=ErrorBody(
@@ -76,19 +89,19 @@ def _error_json(
             request_id=getattr(request.state, "request_id", None),
         )
     )
-    return JSONResponse(status_code=status_code, content=jsonable_encoder(body, exclude_none=True))
+    return JSONResponse(status_code=status_code, content=jsonable_encoder(body, exclude_none=True), headers=headers)
 
 
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def handle_app_error(request: Request, exc: AppError) -> JSONResponse:
-        return _error_json(request, exc.status_code, exc.code, exc.message, exc.details)
+        return _error_json(request, exc.status_code, exc.code, exc.message, exc.details, exc.headers)
 
     @app.exception_handler(StarletteHTTPException)
     async def handle_http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         code = _HTTP_CODES.get(exc.status_code, "error")
         message = exc.detail if isinstance(exc.detail, str) else "Request failed."
-        return _error_json(request, exc.status_code, code, message)
+        return _error_json(request, exc.status_code, code, message, headers=getattr(exc, "headers", None))
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:

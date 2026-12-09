@@ -8,15 +8,20 @@ Secrets use SecretStr: printing or logging the settings object shows
 on purpose to read one, which makes accidental leaks much harder.
 """
 
+import os
+import secrets
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# The test suite never reads .env: it could hold your REAL database URL, and tests empty tables.
+_ENV_FILE = None if os.environ.get("ENVIRONMENT") == "test" else ".env"
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
     # --- General ---
     app_name: str = "PaySplit API"
@@ -25,9 +30,36 @@ class Settings(BaseSettings):
     # Scheduling and "expected salary date" are always computed in Lagos time.
     timezone: str = "Africa/Lagos"
 
-    # --- Database (used from stage 1) ---
+    # Public URL of this API, used to build links in emails (e.g. the verify-email link).
+    # On Render, RENDER_EXTERNAL_URL is set automatically and used when this is empty.
+    public_base_url: str | None = None
+    render_external_url: str | None = None
+
+    # --- Database ---
+    # DATABASE_URL: direct connection, used by migrations (Alembic).
+    # DATABASE_URL_POOLED: Neon's connection pooler, used by the running app.
     database_url: SecretStr | None = None
     database_url_pooled: SecretStr | None = None
+
+    # --- Auth ---
+    # Signs access tokens (JWT). MUST be set in production; Render generates one (render.yaml).
+    jwt_secret_key: SecretStr | None = None
+    access_token_minutes: int = 15
+    # A session (and its refresh token) ends after this long, even if it is used every day.
+    user_session_days: int = 30
+    # Admins get shorter sessions: their accounts can see every user's data.
+    admin_session_hours: int = 12
+    email_verification_hours: int = 24
+    password_reset_minutes: int = 30
+    # Account lockout: this many wrong passwords in a row locks sign-in for lockout_minutes.
+    max_failed_logins: int = 5
+    lockout_minutes: int = 15
+    # Turn the in-memory rate limiter off only for special cases (tests switch it on and off).
+    rate_limit_enabled: bool = True
+    # Optional: a header set by the hosting edge that holds the real client IP and that
+    # clients can't fake (e.g. "CF-Connecting-IP" behind Cloudflare). Empty = use the
+    # address uvicorn derives from X-Forwarded-For. See docs/decisions.md (client IP).
+    client_ip_header: str | None = None
 
     # --- Paystack (test mode) ---
     paystack_secret_key: SecretStr | None = None
@@ -53,6 +85,22 @@ class Settings(BaseSettings):
 
     # --- Observability ---
     sentry_dsn: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def _require_production_secrets(self) -> "Settings":
+        # Fail at start-up, not on the first sign-in, if production is missing its signing key.
+        key = self.jwt_secret_key.get_secret_value() if self.jwt_secret_key else ""
+        if self.environment == "production" and len(key) < 32:
+            raise ValueError("JWT_SECRET_KEY must be set in production (at least 32 characters).")
+        if not key:
+            # Local/test only: a random key per process. Tokens stop working on restart, which is fine here.
+            self.jwt_secret_key = SecretStr(secrets.token_urlsafe(64))
+        return self
+
+    @property
+    def base_url(self) -> str:
+        """The API's public URL without a trailing slash (for links in emails)."""
+        return (self.public_base_url or self.render_external_url or "http://localhost:8000").rstrip("/")
 
 
 @lru_cache

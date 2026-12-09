@@ -8,7 +8,9 @@ from functools import lru_cache
 
 from app.core.config import get_settings
 from app.providers.account_lookup import AccountNameResolver
+from app.providers.brevo import BrevoEmailSender
 from app.providers.didit import DiditVerificationProvider
+from app.providers.email import EmailSender
 from app.providers.flutterwave import FlutterwaveAccountNameResolver
 from app.providers.payments import PaymentProvider
 from app.providers.paystack import PaystackAccountNameResolver, PaystackPaymentProvider
@@ -44,3 +46,10 @@ WEBHOOK_PROVIDERS = {"didit": build_didit, "paystack": build_paystack}
 def get_webhook_provider(name: str) -> VerificationProvider | PaymentProvider | None:
     factory = WEBHOOK_PROVIDERS.get(name)
     return factory() if factory else None
+
+
+# Email is not regional: one sender for the whole platform. Tests replace this
+# with an InMemoryEmailSender via FastAPI's dependency_overrides.
+def get_email_sender() -> EmailSender:
+    settings = get_settings()
+    return BrevoEmailSender(api_key=settings.brevo_api_key, sender_email=settings.brevo_sender_email)

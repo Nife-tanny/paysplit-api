@@ -8,18 +8,20 @@ ledger, scheduler, payments). There is no UI.
 Built for the Talent Nation backend assessment. Source of truth: PRD v1.2, the Project
 Scope and the Backend role brief.
 
-> **Status: stage 0 (foundation).** Health check, provider interfaces, signed webhook
-> receivers, CI and deploy config are in place. Auth, ledger and the money flow follow in
-> later stages (see the roadmap below).
+> **Status: stage 1 (database + auth).** PostgreSQL with migrations; sign up, email
+> verification, sign in, rotating refresh tokens with revocable sessions, password reset,
+> rate limiting, an append-only audit log and separate admin login. Ledger and the money
+> flow follow in later stages (see the roadmap below). Auth guide: [`docs/auth.md`](docs/auth.md).
 
 ## Tech stack
 
 | Concern | Choice |
 |---------|--------|
 | Language / framework | Python 3.13, FastAPI (OpenAPI generated from code) |
-| Database | PostgreSQL on Neon (from stage 1) |
+| Database | PostgreSQL on Neon, SQLAlchemy 2 + psycopg 3, Alembic migrations |
+| Auth | Argon2id passwords, JWT access tokens (15 min) + rotating refresh tokens, server-side sessions |
 | KYC | Didit sandbox (BVN/NIN lookup + liveness on Didit's hosted page) |
-| Payments | Paystack test mode (provider for payouts and salary accounts is an open decision, see `docs/decisions.md`) |
+| Payments | Flutterwave test mode for salary (virtual) accounts and payouts; Paystack test mode possibly for account-name lookup (see `docs/decisions.md`) |
 | Email | Brevo HTTPS API |
 | Hosting | Render free web service (`render.yaml`) |
 | CI | GitHub Actions: ruff + pytest on every push |
@@ -38,7 +40,14 @@ python -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -r requirements-dev.txt
 cp .env.example .env                 # then put YOUR sandbox values in .env (never commit it)
+alembic upgrade head                 # create/update the database tables (uses DATABASE_URL)
 uvicorn app.main:app --reload --port 8000
+```
+
+Create an admin (there is no admin sign-up endpoint, on purpose):
+
+```bash
+python scripts/create_admin.py --email you@example.com --first-name Ada --last-name Obi
 ```
 
 - Health check: http://localhost:8000/health
@@ -47,8 +56,15 @@ uvicorn app.main:app --reload --port 8000
 
 ## Tests and lint
 
+Database tests need a **throwaway** PostgreSQL database whose name contains `test` (every
+test empties the tables). Set `TEST_DATABASE_URL` in `.env` or your shell. Easiest options:
+
+- Docker: `docker run -d --name paysplit-test-db -e POSTGRES_USER=paysplit -e POSTGRES_PASSWORD=paysplit -e POSTGRES_DB=paysplit_test -p 5432:5432 postgres:16`
+  then `TEST_DATABASE_URL=postgresql://paysplit:paysplit@localhost:5432/paysplit_test`
+- Neon: create a separate database named `paysplit_test` (Neon console > Databases > New database) and use its connection string. **Never** your main database.
+
 ```bash
-pytest            # all tests
+pytest            # all tests (database tests are skipped with a message if TEST_DATABASE_URL is missing)
 ruff check .      # lint
 ruff format .     # auto-format
 ```
@@ -71,6 +87,12 @@ Calls the real sandboxes and prints only statuses (never keys). Results and what
   scheduler never import a provider; `tests/test_architecture.py` enforces it.
 - **Webhooks** are verified by HMAC signature over the raw body before anything else happens.
 - **Errors** share one shape: `{"error": {"code", "message", "details", "request_id"}}`.
+- **Auth**: short-lived JWT access tokens are checked against a server-side session on every
+  request, so sign-out is instant; refresh tokens rotate and a re-used one ends the session.
+  Answers never reveal whether an email has an account. Admins are a separate table with
+  their own token audience and are created only from the command line.
+- **Audit log** rows are written in the same transaction as the action, and a database
+  trigger forbids changing or deleting them.
 - **Secrets** come only from environment variables, are typed as `SecretStr` so they don't
   print, and a log processor redacts sensitive fields (passwords, tokens, BVN/NIN, account numbers).
 
@@ -79,10 +101,15 @@ Calls the real sandboxes and prints only statuses (never keys). Results and what
 ```
 app/
   main.py              FastAPI app (entry point: uvicorn app.main:app)
-  api/                 HTTP routes (health, webhooks)
-  core/                settings, logging, errors, middleware
-  providers/           ports (interfaces), normalized types, region router, adapters
-scripts/               sandbox_check.py (real sandbox calls)
+  api/                 HTTP routes (health, webhooks, auth, admin auth, me) + deps.py (who is calling?)
+  core/                settings, logging, errors, middleware, security (passwords/JWT), rate limiting
+  db/                  database engine, sessions, model base class
+  models/              database tables (users, admins, auth_sessions, one_time_tokens, audit_logs)
+  schemas/             request/response shapes (validation rules live here)
+  services/            business logic (auth, audit, email content); no HTTP code
+  providers/           ports (interfaces), normalized types, region router, adapters (Didit, Paystack, Brevo)
+migrations/            Alembic database migrations
+scripts/               sandbox_check.py (real sandbox calls), create_admin.py
 tests/                 pytest suite
 docs/                  decisions log, risk check, deploy and webhook guides
 prompts/               the prompt used for each build stage
@@ -96,8 +123,8 @@ Testing webhooks on your laptop with ngrok: [`docs/local-webhooks.md`](docs/loca
 
 ## Roadmap
 
-0. Foundation, provider interfaces, CI, deploy config, sandbox risk check ← *this stage*
-1. Database + auth (sign up, email verification, sessions, password reset, rate limiting, audit log, admin login)
+0. Foundation, provider interfaces, CI, deploy config, sandbox risk check
+1. Database + auth (sign up, email verification, sessions, password reset, rate limiting, audit log, admin login) ← *this stage*
 2. Double-entry ledger (kobo) + wallets
 3. Profile + KYC via Didit + limits
 4. Beneficiaries (account lookup) + split rules + expected salary date

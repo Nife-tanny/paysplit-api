@@ -1,0 +1,10 @@
+Database migrations (Alembic).
+
+A migration is a small, versioned script that changes the database structure
+(create a table, add a column). They run in order, and the database remembers
+which ones it has already run (table `alembic_version`), so `alembic upgrade head`
+is safe to run on every deploy: it only applies the new ones.
+
+  alembic upgrade head                      # apply all pending migrations
+  alembic downgrade -1                      # undo the last one
+  alembic revision --autogenerate -m "..."  # draft a new one from model changes (then READ and edit it)
