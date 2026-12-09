@@ -27,6 +27,7 @@ from app.providers.types import (
     KycSession,
     KycSessionState,
     ProviderError,
+    VerifiedIdentity,
     WebhookEvent,
 )
 from app.providers.verification import VerificationProvider
@@ -58,6 +59,8 @@ class FakeVerificationProvider(VerificationProvider):
         self.next_result: dict[str, KycSessionState] = {}
         self.next_reason: dict[str, KycDeclineReason] = {}
         self.vendor_override: str | None = None
+        self.identities: dict[str, VerifiedIdentity] = {}
+        self.identity_calls: list[str] = []
         self._open: dict[str, str] = {}  # user_reference -> unfinished session id
         self._lock = threading.Lock()
         self._counter = 0
@@ -105,6 +108,13 @@ class FakeVerificationProvider(VerificationProvider):
             user_reference=user,
             reason=self.next_reason.get(provider_session_id),
         )
+
+    async def get_verified_identity(self, provider_session_id: str) -> VerifiedIdentity | None:
+        """Stage 5: what Didit verified. Set `identities[session_id]`; default None (like sandbox simulate)."""
+        if self.fail:
+            raise ProviderError("simulated outage")
+        self.identity_calls.append(provider_session_id)
+        return self.identities.get(provider_session_id)
 
     def handle_webhook(self, headers: Mapping[str, str], raw_body: bytes) -> WebhookEvent:
         raise NotImplementedError  # webhooks go through the REAL Didit adapter in tests

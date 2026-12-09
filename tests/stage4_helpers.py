@@ -10,19 +10,37 @@ from collections.abc import Callable, Mapping
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.models import User
 from app.providers.account_lookup import AccountLookupUnavailable, AccountNameResolver, AccountNotFound
+from app.providers.flutterwave import FlutterwavePaymentProvider
 from app.providers.payments import PaymentProvider
-from app.providers.registry import get_account_name_resolver, get_payment_router
+from app.providers.registry import (
+    get_account_name_resolver,
+    get_payment_router,
+    get_webhook_lookup,
+    get_webhook_provider,
+)
 from app.providers.router import RegionRouter
-from app.providers.types import Bank, ProviderError, ResolvedAccount, WebhookEvent
+from app.providers.types import (
+    Bank,
+    CollectionAccount,
+    Money,
+    PayinResult,
+    PayinStatus,
+    ProviderError,
+    ResolvedAccount,
+    VerifiedIdentity,
+    WebhookEvent,
+)
 from app.services.banks import bank_directory
 from tests.helpers import signed_in_user
 
 DEMO_BANK, DEMO_ACCOUNT, DEMO_NAME = "044", "0690000031", "Forrest Green"
+FLW_HASH = "flw_fake_secret_hash_for_tests"
 
 
 class FakeResolver(AccountNameResolver):
@@ -48,12 +66,32 @@ class FakeResolver(AccountNameResolver):
 
 
 class FakePayments(PaymentProvider):
-    name = "fake-payments"
+    """Behaves like Flutterwave test mode where it matters (no network):
+    - create_collection_account returns an account (or fails like an outage);
+    - create_payin_charge "completes" the payment immediately (Flutterwave takes ~20 s);
+    - verify_payin / find_payin answer from what was created, like the verify API.
+    """
+
+    name = "flutterwave"  # same name as the real adapter, so stored rows look real
 
     def __init__(self) -> None:
         self.banks = [Bank("044", "Access Bank"), Bank("058", "GTBank Plc"), Bank("057", "Zenith Bank")]
-        self.fail = False
+        self.fail = False  # bank list outage
         self.list_calls = 0
+        self.account_fail = False
+        self.account_calls: list[dict] = []
+        self.payins: dict[str, PayinResult] = {}  # by provider transaction id
+        self.charge_fail = False
+        self.test_mode = True
+        self.verify_fail = False
+        self.charge_status = PayinStatus.SUCCESS
+        self.fee_kobo = 2101  # Flutterwave test mode charged ₦21.01 on a ₦1,500.50 pay-in
+        self._next_id = 9_000_000
+        self._lock = threading.Lock()
+
+    @property
+    def is_test_mode(self) -> bool:
+        return self.test_mode
 
     async def list_banks(self) -> list[Bank]:
         self.list_calls += 1
@@ -61,8 +99,57 @@ class FakePayments(PaymentProvider):
             raise ProviderError("fake outage")
         return self.banks
 
-    async def create_collection_account(self, *args: object, **kwargs: object):  # noqa: ANN201
-        raise NotImplementedError
+    async def create_collection_account(self, reference: str, **kwargs: object) -> CollectionAccount:
+        identity = kwargs["identity"]
+        assert isinstance(identity, VerifiedIdentity)
+        with self._lock:
+            self.account_calls.append({"reference": reference, "id_type": identity.id_type, "number": identity.number})
+        if self.account_fail:
+            raise ProviderError("fake outage")
+        return CollectionAccount(
+            provider=self.name,
+            provider_account_id=f"URF_{reference}",
+            account_number="0067100155",
+            account_name=f"{kwargs['first_name']} {kwargs['last_name']}",
+            bank_name="Mock Bank",
+            reference=reference,
+        )
+
+    def add_payin(
+        self, reference: str, amount_kobo: int, status: PayinStatus = PayinStatus.SUCCESS, currency: str = "NGN"
+    ) -> str:
+        """Pretend money arrived at the provider for `reference`. Returns the provider transaction id."""
+        with self._lock:
+            self._next_id += 1
+            transaction_id = str(self._next_id)
+        self.payins[transaction_id] = PayinResult(
+            provider=self.name,
+            provider_transaction_id=transaction_id,
+            reference=reference,
+            amount=Money(amount_kobo, currency),
+            fee_kobo=self.fee_kobo,
+            status=status,
+            provider_status={"success": "successful", "failed": "failed", "pending": "pending"}[status.value],
+        )
+        return transaction_id
+
+    async def verify_payin(self, provider_transaction_id: str) -> PayinResult:
+        if self.verify_fail:
+            raise ProviderError("fake outage")
+        if provider_transaction_id not in self.payins:
+            raise ProviderError("no such transaction")
+        return self.payins[provider_transaction_id]
+
+    async def find_payin(self, reference: str) -> PayinResult | None:
+        if self.verify_fail:
+            raise ProviderError("fake outage")
+        return next((p for p in self.payins.values() if p.reference == reference), None)
+
+    async def create_payin_charge(self, reference: str, amount: Money, email: str) -> str:
+        if self.charge_fail:
+            raise ProviderError("fake outage")
+        self.add_payin(reference, amount.amount_minor, self.charge_status)
+        return f"MockFLWRef-{reference}"
 
     async def create_recipient(self, *args: object):  # noqa: ANN201
         raise NotImplementedError
@@ -74,7 +161,8 @@ class FakePayments(PaymentProvider):
         raise NotImplementedError
 
     def handle_webhook(self, headers: Mapping[str, str], raw_body: bytes) -> WebhookEvent:
-        raise NotImplementedError
+        # The REAL Flutterwave signature check and parsing; only the network calls are faked.
+        return FlutterwavePaymentProvider(None, webhook_hash=SecretStr(FLW_HASH)).handle_webhook(headers, raw_body)
 
 
 class Providers:
@@ -87,9 +175,14 @@ class Providers:
 def providers(client: TestClient) -> Providers:
     fakes = Providers()
     router = RegionRouter(verification={}, payments={"NG": lambda: fakes.payments})
+
+    def webhook_lookup(name: str):  # noqa: ANN202
+        return fakes.payments if name == "flutterwave" else get_webhook_provider(name)
+
     overrides: dict[Callable, Callable] = {
         get_account_name_resolver: lambda: fakes.resolver,
         get_payment_router: lambda: router,
+        get_webhook_lookup: lambda: webhook_lookup,
     }
     client.app.dependency_overrides.update(overrides)  # type: ignore[attr-defined]
     bank_directory.clear()  # the bank list cache must not leak between tests

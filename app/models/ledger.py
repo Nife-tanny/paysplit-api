@@ -60,6 +60,9 @@ class AccountType(StrEnum):
 
     # Asset (system): money sitting in PaySplit's balance at the payment provider.
     PROVIDER_CASH = "provider_cash"
+    # Expense (system): fees the payment provider kept from incoming payments (stage 5). The user
+    # is credited the FULL amount their employer paid; PaySplit absorbs the fee. Grows with debits.
+    PROVIDER_FEES = "provider_fees"
     # Liability (system): money taken from a user's balance for a bank transfer that the
     # provider hasn't confirmed yet. "Pending" lives here, so balances stay honest.
     PAYOUTS_IN_TRANSIT = "payouts_in_transit"
@@ -71,18 +74,18 @@ class AccountType(StrEnum):
     @property
     def normal_side(self) -> Side:
         """The side that INCREASES this account's balance."""
-        return Side.DEBIT if self is AccountType.PROVIDER_CASH else Side.CREDIT
+        return Side.DEBIT if self in (AccountType.PROVIDER_CASH, AccountType.PROVIDER_FEES) else Side.CREDIT
 
     @property
     def is_system(self) -> bool:
-        return self in (AccountType.PROVIDER_CASH, AccountType.PAYOUTS_IN_TRANSIT)
+        return self in (AccountType.PROVIDER_CASH, AccountType.PROVIDER_FEES, AccountType.PAYOUTS_IN_TRANSIT)
 
 
 class TransactionKind(StrEnum):
     """Lets history tell movements apart (FR-27: salary receipts, wallet allocations,
     wallet-to-salary moves and beneficiary transfers are distinguishable)."""
 
-    SALARY_RECEIPT = "salary_receipt"  # provider_cash -> user_salary
+    SALARY_RECEIPT = "salary_receipt"  # provider_cash (+ provider_fees) -> user_salary
     WALLET_ALLOCATION = "wallet_allocation"  # user_salary -> user_wallet
     WALLET_TO_SALARY = "wallet_to_salary"  # user_wallet -> user_salary (FR-11)
     BENEFICIARY_TRANSFER = "beneficiary_transfer"  # user_salary -> payouts_in_transit (stage 7)

@@ -5,6 +5,8 @@ response shapes, so no real provider is called. The real sandboxes are checked
 by scripts/sandbox_check.py instead.
 """
 
+import json
+
 import httpx
 import pytest
 from pydantic import SecretStr
@@ -221,3 +223,117 @@ async def test_flutterwave_bank_list_error_is_provider_error() -> None:
         await provider.list_banks()
     with pytest.raises(ProviderError):
         await FlutterwavePaymentProvider(None).list_banks()  # no key configured
+
+
+# --- Flutterwave salary account, pay-in verify and webhook (stage 5) ---
+
+from app.providers.flutterwave import kobo_to_naira, naira_to_kobo  # noqa: E402
+from app.providers.types import (  # noqa: E402
+    IdentifierType,
+    InvalidWebhookSignature,
+    PayinStatus,
+    VerifiedIdentity,
+    WebhookEventType,
+    WebhookNotConfigured,
+)
+
+
+@pytest.mark.parametrize(("naira", "kobo"), [(1500.5, 150050), (21.01, 2101), (0.1, 10), ("250000", 25_000_000)])
+def test_naira_to_kobo_is_exact(naira: object, kobo: int) -> None:
+    assert naira_to_kobo(naira) == kobo
+
+
+@pytest.mark.parametrize("bad", [10.001, "abc", -5, None])
+def test_naira_to_kobo_refuses_fractions_of_kobo_and_junk(bad: object) -> None:
+    with pytest.raises(ProviderError):
+        naira_to_kobo(bad)
+
+
+def test_kobo_to_naira_string() -> None:
+    assert (kobo_to_naira(5_000_050), kobo_to_naira(7), kobo_to_naira(100)) == ("50000.50", "0.07", "1.00")
+
+
+async def test_static_account_sends_nin_as_nin() -> None:
+    seen: list[httpx.Request] = []
+    body = {
+        "status": "success",
+        "data": {"account_number": "0067100155", "bank_name": "Mock Bank", "order_ref": "URF_1"},
+    }
+    provider = FlutterwavePaymentProvider(SecretStr("FLWSECK_TEST-x"), transport=fake_transport(200, body, seen))
+    account = await provider.create_collection_account(
+        "psva_abc_1",
+        first_name="Ada",
+        last_name="Obi",
+        email="ada@example.com",
+        phone="+2348031234567",
+        identity=VerifiedIdentity(IdentifierType.NIN, "12345678901"),
+    )
+    sent = json.loads(seen[0].content)
+    assert sent["nin"] == "12345678901" and "bvn" not in sent and sent["is_permanent"] is True
+    assert sent["tx_ref"] == "psva_abc_1"
+    assert (account.account_number, account.bank_name, account.provider_account_id) == (
+        "0067100155",
+        "Mock Bank",
+        "URF_1",
+    )
+    assert "12345678901" not in repr(VerifiedIdentity(IdentifierType.NIN, "12345678901"))  # never in tracebacks
+
+
+async def test_static_account_failure_does_not_leak_the_number() -> None:
+    provider = FlutterwavePaymentProvider(SecretStr("FLWSECK_TEST-x"), transport=fake_transport(400, {"message": "x"}))
+    with pytest.raises(ProviderError) as caught:
+        await provider.create_collection_account(
+            "r",
+            first_name="A",
+            last_name="B",
+            email="e@example.com",
+            phone="1",
+            identity=VerifiedIdentity(IdentifierType.BVN, "22222222222"),
+        )
+    assert "22222222222" not in str(caught.value)
+
+
+async def test_verify_payin_parses_amount_fee_and_status() -> None:
+    body = {
+        "status": "success",
+        "data": {
+            "id": 10663886,
+            "tx_ref": "psadm_1",
+            "amount": 1500.5,
+            "currency": "NGN",
+            "status": "successful",
+            "app_fee": 21.01,
+        },
+    }
+    provider = FlutterwavePaymentProvider(SecretStr("FLWSECK_TEST-x"), transport=fake_transport(200, body))
+    result = await provider.verify_payin("10663886")
+    assert (result.amount.amount_minor, result.fee_kobo, result.status, result.reference) == (
+        150050,
+        2101,
+        PayinStatus.SUCCESS,
+        "psadm_1",
+    )
+    with pytest.raises(ProviderError):
+        await provider.verify_payin("../../etc")  # ids are numeric: nothing odd reaches the URL
+
+
+async def test_find_payin_unknown_reference_is_none() -> None:
+    body = {"status": "error", "message": "No transaction was found for this id", "data": None}
+    provider = FlutterwavePaymentProvider(SecretStr("FLWSECK_TEST-x"), transport=fake_transport(400, body))
+    assert await provider.find_payin("psadm_nope") is None
+
+
+def test_flutterwave_webhook_hash_check() -> None:
+    provider = FlutterwavePaymentProvider(None, webhook_hash=SecretStr("my-hash"))
+    body = json.dumps({"event": "charge.completed", "data": {"id": 5, "tx_ref": "psva_1", "status": "successful"}})
+    event = provider.handle_webhook({"verif-hash": "my-hash"}, body.encode())
+    assert (event.type, event.data["transaction_id"], event.dedupe_key) == (
+        WebhookEventType.PAYIN_CONFIRMED,
+        "5",
+        "charge.completed:5:successful",
+    )
+    for headers in ({}, {"verif-hash": "MY-HASH"}, {"verif-hash": "nope"}):
+        with pytest.raises(InvalidWebhookSignature):
+            provider.handle_webhook(headers, body.encode())
+    with pytest.raises(WebhookNotConfigured):
+        FlutterwavePaymentProvider(None).handle_webhook({"verif-hash": "x"}, body.encode())

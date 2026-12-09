@@ -27,6 +27,8 @@ GitHub > Pull requests > "Stage 0" > **Merge**. Render deploys from `main`.
 | `FLUTTERWAVE_SECRET_KEY` | Flutterwave dashboard (Test mode) > **Settings** > **API Keys** > Secret Key (`FLWSECK_TEST-...`) |
 | `FLUTTERWAVE_PUBLIC_KEY` | Same page, Public Key (`FLWPUBK_TEST-...`) |
 | `FLUTTERWAVE_ENCRYPTION_KEY` | Same page, Encryption Key |
+| `FLUTTERWAVE_SECRET_HASH` | A random value YOU make up (stage 5). Generate one with `python -c "import secrets; print(secrets.token_urlsafe(32))"`, put the same value in Flutterwave at step 5 |
+| `SANDBOX_TEST_NIN` | Sandbox only, optional (stage 5): `12345678901`. Lets Didit-simulated users get a salary account (see docs/decisions.md). Leave empty for a live setup |
 | `DIDIT_API_KEY` | Didit Business Console > your **sandbox** application > API & Webhooks |
 | `DIDIT_WORKFLOW_ID` | Didit Business Console > Workflows > your published KYC workflow > its ID |
 | `DIDIT_WEBHOOK_SECRET` | Leave empty for now; filled in at step 5 |
@@ -62,6 +64,20 @@ The free instance sleeps after 15 idle minutes. A GitHub Actions job pings it ev
    `https://<your-url>/webhooks/didit`. Copy the webhook **secret** it shows.
 3. Render > your service > **Environment** > set `DIDIT_WEBHOOK_SECRET` to that secret >
    **Save, rebuild and deploy**.
+4. **Flutterwave** (stage 5: this is what confirms salary pay-ins). Switch the dashboard to
+   **Test mode** first, then **Settings** > **Webhooks**:
+   - **URL**: `https://<your-url>/webhooks/flutterwave`
+   - **Secret hash**: the same random value you put in Render's `FLUTTERWAVE_SECRET_HASH`
+     (generate it once, paste it in both places; never commit it).
+   - Tick all the boxes (including **webhook retries**: Flutterwave retries 3 times, 30 minutes
+     apart, if we don't answer 200) > **Save**.
+   Flutterwave sends the secret hash back in a `verif-hash` header on every webhook; PaySplit
+   refuses anything without it (`401`), answers `503` if `FLUTTERWAVE_SECRET_HASH` isn't set (so
+   Flutterwave retries), and re-checks every payment with Flutterwave's verify API before crediting.
+   Check: as admin, `POST /v1/admin/salary-payins` for a verified user with a salary account; within
+   about 30 seconds the payment should show `"status": "confirmed"` and `"confirmed_by": "webhook"`
+   in `GET /v1/admin/salary-payins`. If it stays `pending`, `POST /v1/admin/salary-payins/{id}/check`
+   credits it from Flutterwave's records (and tells us the webhook isn't arriving).
 
 Then run the checks listed in `docs/stage-0-risk-check.md` ("Webhook checks left for the morning").
 

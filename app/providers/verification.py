@@ -3,7 +3,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 
-from app.providers.types import IdentifierType, KycResult, KycSession, WebhookEvent
+from app.providers.types import IdentifierType, KycResult, KycSession, VerifiedIdentity, WebhookEvent
 
 
 class VerificationProvider(ABC):
@@ -31,6 +31,14 @@ class VerificationProvider(ABC):
     @abstractmethod
     async def get_status(self, provider_session_id: str) -> KycResult:
         """Ask the provider for the authoritative result (used if a webhook is missed)."""
+
+    @abstractmethod
+    async def get_verified_identity(self, provider_session_id: str) -> VerifiedIdentity | None:
+        """The BVN or NIN the provider verified in this session, or None if it didn't return one.
+
+        Called only when opening the salary account (stage 5). The caller keeps the number
+        in memory for that one request and never stores or logs it.
+        """
 
     @abstractmethod
     def handle_webhook(self, headers: Mapping[str, str], raw_body: bytes) -> WebhookEvent:

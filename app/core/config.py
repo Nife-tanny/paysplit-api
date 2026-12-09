@@ -13,7 +13,7 @@ import secrets
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr, model_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The test suite never reads .env: it could hold your REAL database URL, and tests empty tables.
@@ -69,6 +69,14 @@ class Settings(BaseSettings):
     flutterwave_secret_key: SecretStr | None = None
     flutterwave_public_key: SecretStr | None = None
     flutterwave_encryption_key: SecretStr | None = None
+    # The "secret hash" you type in Flutterwave's dashboard (Settings > Webhooks). Flutterwave sends
+    # it back in the verif-hash header of every webhook; anything without it is refused.
+    flutterwave_secret_hash: SecretStr | None = None
+    # SANDBOX ONLY (Nife's decision pending/approved in stage 5): Didit's sandbox "simulate" approves
+    # users without returning a BVN/NIN, and Flutterwave needs one for a salary account. When set,
+    # AND the Flutterwave key is a TEST key, this fake NIN is used for users whose verification
+    # returned no number. Labelled in the API response and audit log. Never set it in a live setup.
+    sandbox_test_nin: SecretStr | None = None
 
     # Who answers "whose account is this?" for beneficiaries (FR-12), and who is asked when
     # the first one can't answer. Nife's decision (stage 4): Flutterwave first, Paystack fallback.
@@ -94,6 +102,37 @@ class Settings(BaseSettings):
 
     # --- Observability ---
     sentry_dsn: SecretStr | None = None
+
+    @field_validator(
+        "public_base_url",
+        "render_external_url",
+        "database_url",
+        "database_url_pooled",
+        "jwt_secret_key",
+        "client_ip_header",
+        "paystack_secret_key",
+        "paystack_public_key",
+        "flutterwave_secret_key",
+        "flutterwave_public_key",
+        "flutterwave_encryption_key",
+        "flutterwave_secret_hash",
+        "sandbox_test_nin",
+        "didit_api_key",
+        "didit_workflow_id",
+        "didit_webhook_secret",
+        "kyc_callback_url",
+        "brevo_api_key",
+        "brevo_sender_email",
+        "sentry_dsn",
+        mode="before",
+    )
+    @classmethod
+    def _blank_means_unset(cls, value: object) -> object:
+        # Render and .env files often hold `NAME=` with nothing after it. Treat that as "not set",
+        # so an empty webhook secret means "not configured" (503) instead of an empty secret.
+        if isinstance(value, str) and value.strip() == "":
+            return None
+        return value
 
     @model_validator(mode="after")
     def _require_production_secrets(self) -> "Settings":

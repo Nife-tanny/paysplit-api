@@ -205,3 +205,38 @@ def test_get_status_classifies_a_declined_lookup_without_keeping_the_number() ->
     assert (result.state, result.reason) == (KycSessionState.LOOKUP_FAILED, KycDeclineReason.ID_NOT_FOUND)
     assert result.status is KycCheckStatus.REJECTED  # the Scope's 4-value status is still "rejected"
     assert FAKE_BVN not in repr(result)
+
+
+# --- Stage 5: reading the verified BVN/NIN from a decision (never stored) ---
+
+from app.providers.didit import extract_identity  # noqa: E402
+
+
+def _lookup(status: str = "Approved", service: str = "nga_nin", number: str = "12345678901") -> dict:
+    return {
+        "status": status,
+        "validations": [{"service_id": service, "source_data": {"identification_number": number}}],
+    }
+
+
+def test_identity_is_read_from_an_approved_lookup() -> None:
+    identity = extract_identity({"database_validations": [_lookup()]})
+    assert identity is not None and (identity.id_type, identity.number) == (IdentifierType.NIN, "12345678901")
+    bvn = extract_identity({"database_validations": [_lookup(service="nga_bvn")]})
+    assert bvn is not None and bvn.id_type is IdentifierType.BVN
+
+
+def test_identity_type_falls_back_to_expected_details() -> None:
+    decision = {
+        "expected_details": {"identification_number_type": "BVN"},
+        "database_validations": [_lookup(service="nga_lookup")],
+    }
+    identity = extract_identity(decision)
+    assert identity is not None and identity.id_type is IdentifierType.BVN
+
+
+def test_no_identity_when_lookup_missing_declined_or_type_unknown() -> None:
+    assert extract_identity({"database_validations": None}) is None  # what sandbox simulate returns
+    assert extract_identity({}) is None
+    assert extract_identity({"database_validations": [_lookup(status="Declined")]}) is None
+    assert extract_identity({"database_validations": [_lookup(service="unknown")]}) is None

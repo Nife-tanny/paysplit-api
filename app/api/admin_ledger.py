@@ -46,5 +46,6 @@ def ledger_integrity(current: CurrentAdmin, db: DbSession, ctx: Ctx) -> LedgerIn
         unbalanced_transaction_ids=report.unbalanced_transaction_ids,
         negative_account_ids=report.negative_account_ids,
         provider_cash=Money.of(report.provider_cash_kobo, currency),
+        provider_fees=Money.of(report.provider_fees_kobo, currency),
         owed_to_users=Money.of(report.liabilities_kobo, currency),
     )
