@@ -2,6 +2,7 @@
 
 import uuid
 
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -38,3 +39,29 @@ def finish(db: Session, record_id: uuid.UUID, outcome: str, target_type: str | N
     record.outcome = outcome[:40]
     if target_id is not None:
         record.target_type, record.target_id = target_type, target_id
+
+
+def find(db: Session, provider: str, dedupe_key: str) -> WebhookEventRecord | None:
+    """The recorded row for this event, if any (read only)."""
+    return db.scalars(
+        select(WebhookEventRecord).where(
+            WebhookEventRecord.provider == provider, WebhookEventRecord.dedupe_key == dedupe_key[:200]
+        )
+    ).one_or_none()
+
+
+def record_unmatched(db: Session, event: WebhookEvent, outcome: str) -> str:
+    """Record a verified event we can't act on (unknown reference, no id, unreadable body). Commits.
+
+    Why record it at all: a signed event that matches nothing is either a provider test, a probe,
+    or a sign that our data is missing something. Keeping one row per event (ids and status
+    only) lets an operator see it later, and repeat deliveries are recognised as duplicates.
+    Returns the outcome, or "duplicate" if this exact event was already recorded.
+    """
+    record_id = claim(db, event)
+    if record_id is None:
+        db.rollback()
+        return "duplicate"
+    finish(db, record_id, outcome, None, None)
+    db.commit()
+    return outcome

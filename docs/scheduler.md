@@ -42,6 +42,24 @@ doesn't stop the others and stops retrying after 5 attempts.
 - Limitation: GitHub may start scheduled workflows several minutes late, and disables schedules in a
   repo with no activity for 60 days. Both are fine for an assessment; every job catches up.
 
+## If GitHub's schedule never fires (seen Dec 9)
+
+On Dec 9 the workflow had **0 scheduled runs** in 12 hours (only one manual run), so the scheduler
+did not tick and Render could sleep. Check it at GitHub > Actions > "Keep alive and scheduler tick":
+runs should show the event `schedule` every 10–20 minutes.
+
+Likely cause: GitHub runs a schedule as the person who last changed the `cron:` line, and every
+commit to this file was authored by the coding agent's email, which belongs to no GitHub account.
+Fix, in order:
+1. On GitHub, open `.github/workflows/keepalive.yml` > pencil icon, change the cron line to
+   `- cron: "3-59/10 * * * *"` (minutes 3, 13, 23...: GitHub recommends avoiding the top of the hour),
+   and commit to `main` from your own account. Check the Actions tab ~30 minutes later.
+2. If there are still no `schedule` runs, use cron-job.org (free): a job every 10 minutes,
+   `POST https://<your-service>.onrender.com/v1/internal/scheduler/tick`, header
+   `X-Scheduler-Token: <same value as SCHEDULER_TOKEN on Render>`, and a second job `GET /health`.
+   The token is entered only in cron-job.org's form, never in chat or the repo. Every job is
+   idempotent, so GitHub and cron-job.org both ticking is harmless.
+
 ## Security
 - The tick endpoint takes no user login: it is called by a machine. It requires the
   `X-Scheduler-Token` header to equal `SCHEDULER_TOKEN` (constant-time comparison). If the server has

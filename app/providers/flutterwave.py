@@ -15,6 +15,7 @@ Important: Flutterwave amounts are in NAIRA (major units). PaySplit stores kobo,
 so the payment adapter will convert at this boundary only.
 """
 
+import hashlib
 import hmac
 import json
 import re
@@ -33,7 +34,9 @@ from app.providers.types import (
     CollectionAccount,
     IdentifierType,
     InvalidWebhookSignature,
+    MalformedWebhook,
     Money,
+    PayinNotFound,
     PayinResult,
     PayinStatus,
     ProviderError,
@@ -403,9 +406,12 @@ class FlutterwavePaymentProvider(PaymentProvider):
     async def verify_payin(self, provider_transaction_id: str) -> PayinResult:
         """GET /transactions/{id}/verify: the authoritative amount, currency and status."""
         if not provider_transaction_id.isdigit():
-            raise ProviderError("Flutterwave transaction ids are numeric")
+            raise PayinNotFound("Flutterwave transaction ids are numeric")
         status, body = await self._call("GET", f"/transactions/{provider_transaction_id}/verify")
         data = body.get("data") or {}
+        if status in (400, 404) and "no transaction" in str(body.get("message", "")).lower():
+            # Seen live: HTTP 400 "No transaction was found for this id". Final, not an outage.
+            raise PayinNotFound(f"Flutterwave has no transaction {provider_transaction_id}")
         if status != 200 or not data.get("id"):
             raise ProviderError(f"Flutterwave transaction verify failed (HTTP {status})")
         return self._payin_result(data)
@@ -448,10 +454,14 @@ class FlutterwavePaymentProvider(PaymentProvider):
         # compare_digest takes the same time whatever matches, so the secret can't be guessed by timing.
         if not received or not hmac.compare_digest(received, self._webhook_hash.get_secret_value().encode()):
             raise InvalidWebhookSignature("Flutterwave verif-hash mismatch")
+        # From here on the request is genuinely from Flutterwave (the hash matched), so a body we
+        # can't read is recorded and acknowledged, not rejected like a forgery.
         try:
             payload = json.loads(raw_body)
         except ValueError as exc:
-            raise InvalidWebhookSignature("Flutterwave webhook body is not JSON") from exc
+            raise MalformedWebhook("Flutterwave webhook body is not JSON") from exc
+        if not isinstance(payload, dict) or not isinstance(payload.get("data") or {}, dict):
+            raise MalformedWebhook("Flutterwave webhook body is not an event object")
         event = str(payload.get("event") or payload.get("event.type") or "")
         data = payload.get("data") or {}
         # Ids and statuses only: the payload also holds customer names, emails and account numbers.
@@ -473,10 +483,19 @@ class FlutterwavePaymentProvider(PaymentProvider):
         return WebhookEvent(
             provider=self.name,
             type=event_type,
-            dedupe_key=f"{event}:{data.get('id')}:{safe['status']}",
+            dedupe_key=_dedupe_key(event, data.get("id"), safe["status"], raw_body),
             occurred_at=_parse_time(data.get("created_at")),
             data=safe,
         )
+
+
+def _dedupe_key(event: str, transaction_id: Any, status: str | None, raw_body: bytes) -> str:
+    """Same event + same transaction + same status = the same delivery, however often it is re-sent.
+    An event without an id falls back to a hash of the exact body, so two different id-less
+    events are not mistaken for duplicates of each other."""
+    if transaction_id is None:
+        return f"{event}:noid:{hashlib.sha256(raw_body).hexdigest()[:32]}"
+    return f"{event}:{transaction_id}:{status}"
 
 
 def _parse_time(value: Any) -> datetime | None:

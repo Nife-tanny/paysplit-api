@@ -693,10 +693,11 @@ async def handle_transfer_webhook(db: Session, provider: PaymentProvider, event:
     """A transfer webhook is a HINT: the body is never trusted, Flutterwave is asked directly."""
     reference = event.data.get("reference")
     if not reference:
-        return "ignored_no_reference"
+        return await anyio.to_thread.run_sync(webhook_events.record_unmatched, db, event, "unmatched_no_reference")
     found = await anyio.to_thread.run_sync(_find_send, db, provider.name, str(reference))
     if found is None:
-        return "ignored_unknown_transfer"
+        # Signed by the provider but not one of our transfers (e.g. one made in the dashboard).
+        return await anyio.to_thread.run_sync(webhook_events.record_unmatched, db, event, "unmatched")
     if await anyio.to_thread.run_sync(_already_recorded, db, event):
         return "duplicate"  # answered without spending a proxy request
     try:
