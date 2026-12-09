@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from app.providers.types import (
     Bank,
     CollectionAccount,
-    ResolvedAccount,
     TransferRequest,
     TransferResult,
     WebhookEvent,
@@ -14,7 +13,11 @@ from app.providers.types import (
 
 
 class PaymentProvider(ABC):
-    """Implemented by each payment adapter."""
+    """Implemented by each payment adapter.
+
+    Account-name lookup is NOT here: it has its own port (account_lookup.py) so it
+    can use a different provider from payouts.
+    """
 
     name: str
 
@@ -29,10 +32,6 @@ class PaymentProvider(ABC):
     @abstractmethod
     async def list_banks(self) -> list[Bank]:
         """Banks a beneficiary can be paid at."""
-
-    @abstractmethod
-    async def resolve_account(self, account_number: str, bank_code: str) -> ResolvedAccount:
-        """Look up the account holder's name before saving a beneficiary (FR-12)."""
 
     @abstractmethod
     async def create_recipient(self, account_name: str, account_number: str, bank_code: str) -> str:

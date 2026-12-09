@@ -13,16 +13,27 @@ Run:  python scripts/sandbox_check.py            (all checks)
       python scripts/sandbox_check.py paystack   (only Paystack)
       python scripts/sandbox_check.py didit      (only Didit)
       python scripts/sandbox_check.py flutterwave  (only Flutterwave)
+      python scripts/sandbox_check.py lookup     (demo beneficiary account on both lookups)
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
+from pydantic import SecretStr
+
+# Let the script import the app's own adapters when run as `python scripts/sandbox_check.py`.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.providers.account_lookup import AccountLookupError  # noqa: E402
+from app.providers.flutterwave import FlutterwaveAccountNameResolver  # noqa: E402
+from app.providers.paystack import PaystackAccountNameResolver  # noqa: E402
 
 PAYSTACK_BASE = "https://api.paystack.co"
 FLUTTERWAVE_BASE = "https://api.flutterwave.com/v3"
@@ -359,6 +370,32 @@ def flutterwave_checks() -> list[dict[str, Any]]:
     return results
 
 
+# The demo beneficiary account: Flutterwave's documented test account, so sandbox
+# transfers can pay it. It must ALSO resolve on whichever lookup provider we use.
+DEMO_BENEFICIARY_BANK = "044"  # Access Bank
+DEMO_BENEFICIARY_ACCOUNT = "0690000031"
+
+
+def lookup_checks() -> list[dict[str, Any]]:
+    """Runs the app's real AccountNameResolver adapters against both sandboxes.
+
+    Paystack test mode allows only 3 lookups a day on real bank codes, so this
+    check uses 1 of them. Run it sparingly.
+    """
+    resolvers = [
+        PaystackAccountNameResolver(SecretStr(os.environ.get("PAYSTACK_SECRET_KEY", "")) or None),
+        FlutterwaveAccountNameResolver(SecretStr(os.environ.get("FLUTTERWAVE_SECRET_KEY", "")) or None),
+    ]
+    results: list[dict[str, Any]] = []
+    for resolver in resolvers:
+        try:
+            resolved = asyncio.run(resolver.resolve(DEMO_BENEFICIARY_ACCOUNT, DEMO_BENEFICIARY_BANK))
+            results.append(report(f"lookup.{resolver.name}", True, f"name={resolved.account_name!r}"))
+        except AccountLookupError as exc:
+            results.append(report(f"lookup.{resolver.name}", False, f"{type(exc).__name__}: {exc}"))
+    return results
+
+
 def didit_checks() -> list[dict[str, Any]]:
     key = os.environ.get("DIDIT_API_KEY", "")
     workflow_id = os.environ.get("DIDIT_WORKFLOW_ID", "")
@@ -404,6 +441,8 @@ if __name__ == "__main__":
         all_results += run_safely("paystack", paystack_checks)
     if which in ("all", "flutterwave"):
         all_results += run_safely("flutterwave", flutterwave_checks)
+    if which in ("all", "lookup"):
+        all_results += run_safely("lookup", lookup_checks)
     if which in ("all", "didit"):
         all_results += run_safely("didit", didit_checks)
     failed = [r for r in all_results if not r["ok"]]
