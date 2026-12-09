@@ -53,3 +53,13 @@ def test_outgoing_http_request_urls_are_not_logged() -> None:
     configure_logging("INFO")
     assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
     assert not logging.getLogger("httpcore").isEnabledFor(logging.INFO)
+
+
+def test_proxy_credentials_are_redacted_anywhere() -> None:
+    """Stage 7: FIXIE_URL holds a password. Even if it slips into a message, the password is hidden."""
+    url = "http://fixie:s3cr3t@velodrome.usefixie.com:80"
+    out = _redact({"event": f"proxy failed {url}", "reason": f"ProxyError {url}", "fixie_url": url})
+    assert out["fixie_url"] == REDACTED
+    assert "s3cr3t" not in out["event"] and "s3cr3t" not in out["reason"]
+    assert "velodrome.usefixie.com" in out["reason"]  # the host stays, for debugging
+    assert _redact({"event": "x", "note": "write to a@b.com"})["note"] == "write to a@b.com"

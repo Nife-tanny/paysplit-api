@@ -77,6 +77,16 @@ class Settings(BaseSettings):
     # AND the Flutterwave key is a TEST key, this fake NIN is used for users whose verification
     # returned no number. Labelled in the API response and audit log. Never set it in a live setup.
     sandbox_test_nin: SecretStr | None = None
+    # Fixie static-IP proxy (stage 7, Nife's decision): Flutterwave only accepts transfer calls from
+    # whitelisted IPs, and Render's outbound IPs aren't fixed. ONLY transfer-create and
+    # transfer-status calls go through it (free plan: 500 requests/month). It holds a password, so
+    # it is a SecretStr: never logged or printed. If it is missing, transfers fail with
+    # proxy_not_configured; they never fall back to going direct.
+    fixie_url: SecretStr | None = None
+    # TEST KEYS ONLY: Flutterwave test transfers stay "pending" forever unless the reference ends
+    # with a mock suffix. success -> _PMCKDU_1 (succeeds after ~1 minute), failure -> _PMCK_ST_FDU_1
+    # (fails after ~1 minute), none -> no suffix. Ignored with a live key.
+    flutterwave_test_transfer_mock: Literal["success", "failure", "none"] = "success"
 
     # Who answers "whose account is this?" for beneficiaries (FR-12), and who is asked when
     # the first one can't answer. Nife's decision (stage 4): Flutterwave first, Paystack fallback.
@@ -117,6 +127,7 @@ class Settings(BaseSettings):
         "flutterwave_encryption_key",
         "flutterwave_secret_hash",
         "sandbox_test_nin",
+        "fixie_url",
         "didit_api_key",
         "didit_workflow_id",
         "didit_webhook_secret",

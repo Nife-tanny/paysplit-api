@@ -10,7 +10,7 @@ If rules or funds changed in between, step 2 answers 409 preview_outdated.
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response, status
 from starlette.concurrency import run_in_threadpool
 
 from app.api.auth import E401, E403
@@ -19,7 +19,10 @@ from app.core.errors import ErrorResponse
 from app.core.rate_limit import RateLimit
 from app.models.split import AllocationStatus, ExecutionStatus, ExecutionTrigger, SkipReason, SplitExecution
 from app.models.split_rule import AllocationType, DestinationType
+from app.providers.registry import get_payment_router
+from app.providers.router import RegionRouter
 from app.schemas.common import Money, PageParams, Pagination, page_params
+from app.schemas.payouts import TransferSummary
 from app.schemas.split_rules import format_bps
 from app.schemas.splits import (
     SKIP_LABELS,
@@ -39,7 +42,7 @@ from app.schemas.splits import (
     WalletMoveRequest,
     WalletMoveResponse,
 )
-from app.services import splits
+from app.services import payouts, splits
 from app.services.eligibility import RestrictedAction
 from app.services.split_planner import PlannedAllocation
 
@@ -125,7 +128,9 @@ def _summary_fields(e: SplitExecution) -> dict:
 
 def _allocations(db: DbSession, execution_id: uuid.UUID) -> list[AllocationResponse]:
     out = []
-    for a in splits.allocations_of(db, execution_id):
+    rows = splits.allocations_of(db, execution_id)
+    transfers = payouts.payouts_by_allocation(db, [a.id for a in rows])
+    for a in rows:
         status_value = AllocationStatus(a.status)
         reason = SkipReason(a.skip_reason) if a.skip_reason else None
         destination_id = a.wallet_id if a.destination_type == DestinationType.WALLET.value else a.beneficiary_id
@@ -146,6 +151,7 @@ def _allocations(db: DbSession, execution_id: uuid.UUID) -> list[AllocationRespo
                 status=status_value,
                 skip_reason=reason,
                 status_label=_label(status_value, reason),
+                transfer=TransferSummary.of(transfers[a.id]) if a.id in transfers else None,
             )
         )
     return out
@@ -241,6 +247,8 @@ async def run_now(
     ctx: Ctx,
     response: Response,
     idempotency_key: IdempotencyKey,
+    payment_router: Annotated[RegionRouter, Depends(get_payment_router)],
+    background: BackgroundTasks,
 ) -> ExecutionDetail:
     user_id = current.account.id
     execution, created = await run_in_threadpool(
@@ -248,6 +256,9 @@ async def run_now(
     )
     if not created:
         response.status_code = status.HTTP_200_OK
+    else:
+        # Send this run's beneficiary transfers right after answering (the response shows them pending).
+        background.add_task(payouts.process_due_in_background, payment_router.payments_for)
     return await run_in_threadpool(_detail, db, execution)
 
 

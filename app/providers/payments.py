@@ -64,18 +64,28 @@ class PaymentProvider(ABC):
     async def list_banks(self) -> list[Bank]:
         """Banks a beneficiary can be paid at."""
 
-    @abstractmethod
-    async def create_recipient(self, account_name: str, account_number: str, bank_code: str) -> str:
-        """Register the beneficiary with the provider; returns the provider's recipient code."""
-
-    # --- Payouts ---
+    # --- Payouts (stage 7) ---
     @abstractmethod
     async def transfer(self, request: TransferRequest) -> TransferResult:
-        """Send money. Must be safe to call again with the same reference (no double payment)."""
+        """Send money to a bank account.
+
+        Returns the provider's answer (usually PENDING: queued). Raises TransferNotSent when the
+        provider certainly did NOT create the transfer (safe to retry), or ProviderError when the
+        outcome is unknown (e.g. a timeout after sending): the caller must then ask
+        verify_transfer before doing anything else. Sending the same reference twice never pays twice.
+        """
 
     @abstractmethod
-    async def verify_transfer(self, reference: str) -> TransferResult:
-        """Ask the provider for the true status. Always called before retrying an uncertain transfer."""
+    async def verify_transfer(self, reference: str) -> TransferResult | None:
+        """Ask the provider for the true status of OUR reference. None = the provider has no such transfer.
+
+        Always called before retrying an uncertain transfer, and to confirm a webhook (whose body is
+        never trusted on its own).
+        """
+
+    def transfer_setup(self) -> dict[str, str | bool]:
+        """Non-secret facts about how transfers are sent (for the admin setup check). Never secrets."""
+        return {"provider": self.name, "test_mode": self.is_test_mode}
 
     # --- Webhooks ---
     @abstractmethod

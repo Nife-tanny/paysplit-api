@@ -27,6 +27,9 @@ SENSITIVE_SUBSTRINGS: tuple[str, ...] = (
     "apikey",
     "account_number",
     "database_url",
+    # The Fixie proxy URL holds a password (stage 7).
+    "fixie",
+    "proxy_url",
     # Personal data: we log ids, never the email address or phone number itself.
     "email",
     "phone",
@@ -35,6 +38,9 @@ SENSITIVE_SUBSTRINGS: tuple[str, ...] = (
 # but not "warning" or "running".
 SENSITIVE_WORDS: frozenset[str] = frozenset({"bvn", "nin", "pin", "otp", "cvv", "card", "dsn"})
 REDACTED = "[REDACTED]"
+# "scheme://user:password@host" anywhere inside a text value (e.g. a proxy or database URL in an
+# error message): the user:password part is replaced, the rest is kept for debugging.
+_URL_CREDENTIALS = re.compile(r"([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@", re.IGNORECASE)
 
 
 def _is_sensitive(key: str) -> bool:
@@ -51,6 +57,8 @@ def _redact(value: Any) -> Any:
         return {k: (REDACTED if _is_sensitive(str(k)) else _redact(v)) for k, v in value.items()}
     if isinstance(value, list | tuple):
         return [_redact(v) for v in value]
+    if isinstance(value, str) and "@" in value:
+        return _URL_CREDENTIALS.sub(rf"\1{REDACTED}@", value)
     return value
 
 
@@ -62,6 +70,8 @@ def redact_sensitive_fields(
         if key == "event":
             continue
         event_dict[key] = REDACTED if _is_sensitive(key) else _redact(event_dict[key])
+    if isinstance(event_dict.get("event"), str):
+        event_dict["event"] = _redact(event_dict["event"])
     return event_dict
 
 

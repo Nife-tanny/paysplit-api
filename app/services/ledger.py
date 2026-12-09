@@ -485,6 +485,40 @@ def reserve_for_payout(
     )
 
 
+def settle_payout(
+    db: Session,
+    *,
+    user_id: uuid.UUID,
+    amount_kobo: int,
+    fee_kobo: int,
+    reference: str,
+    details: dict[str, Any] | None = None,
+) -> PostResult:
+    """The provider confirmed a beneficiary transfer (stage 7).
+
+    The money set aside in payouts_in_transit has now really left PaySplit's balance at the
+    provider: debit payouts_in_transit (PaySplit no longer owes it to anyone), credit provider_cash
+    (the asset shrinks). The provider's transfer fee is PaySplit's expense, like the pay-in fee:
+    debit provider_fees, credit provider_cash. The user is never charged the fee.
+    """
+    if fee_kobo < 0:
+        raise InvalidPosting("the transfer fee can't be negative")
+    transit = get_system_account(db, AccountType.PAYOUTS_IN_TRANSIT)
+    cash = get_system_account(db, AccountType.PROVIDER_CASH)
+    lines = [Line(transit, Side.DEBIT, amount_kobo), Line(cash, Side.CREDIT, amount_kobo + fee_kobo)]
+    if fee_kobo:
+        lines.append(Line(get_system_account(db, AccountType.PROVIDER_FEES), Side.DEBIT, fee_kobo))
+    return post_transaction(
+        db,
+        reference=reference,
+        kind=TransactionKind.TRANSFER_SETTLEMENT,
+        lines=lines,
+        description="Beneficiary transfer confirmed by the provider",
+        user_id=user_id,
+        details=details,
+    )
+
+
 def move_wallet_to_salary(
     db: Session, *, wallet: Wallet, amount_kobo: int, reference: str, details: dict[str, Any] | None = None
 ) -> PostResult:

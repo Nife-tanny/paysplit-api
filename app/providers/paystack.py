@@ -71,14 +71,12 @@ class PaystackPaymentProvider(PaymentProvider):
     async def list_banks(self) -> list[Bank]:
         raise NotImplementedError("Built in stage 4")
 
-    async def create_recipient(self, account_name: str, account_number: str, bank_code: str) -> str:
-        raise NotImplementedError("Built in stage 4")
-
     async def transfer(self, request: TransferRequest) -> TransferResult:
-        raise NotImplementedError("Built in stage 7")
+        # Paystack refuses payouts for Nife's unregistered test business (stage 0); Flutterwave sends them.
+        raise NotImplementedError("Paystack payouts are blocked for starter businesses (docs/decisions.md)")
 
-    async def verify_transfer(self, reference: str) -> TransferResult:
-        raise NotImplementedError("Built in stage 7")
+    async def verify_transfer(self, reference: str) -> TransferResult | None:
+        raise NotImplementedError("Paystack payouts are blocked for starter businesses (docs/decisions.md)")
 
     def handle_webhook(self, headers: Mapping[str, str], raw_body: bytes) -> WebhookEvent:
         """Paystack signs the raw body with HMAC-SHA512 using our secret key."""
