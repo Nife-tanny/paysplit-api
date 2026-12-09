@@ -38,7 +38,10 @@ class KycSessionState(StrEnum):
     NEEDS_USER_ACTION = "needs_user_action"  # the provider asks the user to resubmit something
     IN_REVIEW = "in_review"  # waiting for a manual review
     APPROVED = "approved"
-    REJECTED = "rejected"
+    REJECTED = "rejected"  # declined for who the person is (e.g. liveness failed): not just a typo
+    # Declined because the BVN/NIN lookup failed (number not found, details don't match, registry
+    # down). Final for THIS session, but the user can fix it and retry with a new session.
+    LOOKUP_FAILED = "lookup_failed"
     CLOSED = "closed"  # abandoned or expired before a decision: a new session is needed
     APPROVAL_EXPIRED = "approval_expired"  # was approved, but the approval has expired
 
@@ -47,7 +50,7 @@ class KycSessionState(StrEnum):
         """The Scope's four-value status for this state."""
         if self is KycSessionState.APPROVED:
             return KycCheckStatus.APPROVED
-        if self is KycSessionState.REJECTED:
+        if self in (KycSessionState.REJECTED, KycSessionState.LOOKUP_FAILED):
             return KycCheckStatus.REJECTED
         if self is KycSessionState.IN_REVIEW:
             return KycCheckStatus.IN_REVIEW
@@ -55,8 +58,19 @@ class KycSessionState(StrEnum):
 
     @property
     def is_decided(self) -> bool:
-        """Approved or rejected: a final decision for this session."""
-        return self in (KycSessionState.APPROVED, KycSessionState.REJECTED)
+        """A final decision for this session (approved, rejected or lookup failed)."""
+        return self in (KycSessionState.APPROVED, KycSessionState.REJECTED, KycSessionState.LOOKUP_FAILED)
+
+
+class KycDeclineReason(StrEnum):
+    """Why a session was declined, in provider-neutral words (no personal data)."""
+
+    ID_NOT_FOUND = "id_not_found"  # no record for that BVN/NIN: probably a wrong number
+    DETAILS_MISMATCH = "details_mismatch"  # record found, but name / date of birth don't match
+    PROVIDER_UNAVAILABLE = "provider_unavailable"  # the registry couldn't be reached: not the user's fault
+    LIVENESS_FAILED = "liveness_failed"  # the selfie check failed (possible spoof)
+    FACE_MISMATCH = "face_mismatch"  # the selfie doesn't match the face on record
+    OTHER = "other"  # declined for a reason the provider didn't detail (age, fraud signals...)
 
 
 class TransferStatus(StrEnum):
@@ -120,6 +134,7 @@ class KycResult:
     state: KycSessionState
     provider_status: str
     user_reference: str | None = None  # the internal user id we sent when starting
+    reason: KycDeclineReason | None = None  # only for declined sessions
 
     @property
     def status(self) -> KycCheckStatus:

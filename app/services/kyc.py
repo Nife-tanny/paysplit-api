@@ -39,6 +39,7 @@ from app.models.user import User
 from app.models.webhook_event import WebhookEventRecord
 from app.providers.types import (
     IdentifierType,
+    KycDeclineReason,
     KycResult,
     KycSession,
     KycSessionState,
@@ -57,6 +58,8 @@ STATE_TO_STATUS: dict[KycSessionState, KycStatus] = {
     KycSessionState.IN_REVIEW: KycStatus.PENDING_REVIEW,
     KycSessionState.APPROVED: KycStatus.APPROVED,
     KycSessionState.REJECTED: KycStatus.REJECTED,
+    # A failed BVN/NIN lookup is something the user can fix (Nife's decision, Dec 9).
+    KycSessionState.LOOKUP_FAILED: KycStatus.ACTION_REQUIRED,
     KycSessionState.CLOSED: KycStatus.ACTION_REQUIRED,
     KycSessionState.APPROVAL_EXPIRED: KycStatus.REVERIFICATION_REQUIRED,
 }
@@ -76,11 +79,47 @@ NEXT_STEPS: dict[KycStatus, str | None] = {
     KycStatus.NOT_STARTED: "Start identity verification: POST /v1/kyc/sessions, then open the returned link.",
     KycStatus.IN_PROGRESS: "Finish verification on the link from POST /v1/kyc/sessions (calling it again resumes).",
     KycStatus.PENDING_REVIEW: "Your verification is being reviewed. No action needed; we'll update your status.",
-    KycStatus.ACTION_REQUIRED: "Your verification needs attention: call POST /v1/kyc/sessions to continue or restart.",
+    KycStatus.ACTION_REQUIRED: (
+        "Your verification needs attention: GET /v1/kyc says why. Then call POST /v1/kyc/sessions to continue or retry."
+    ),
     KycStatus.APPROVED: None,
-    KycStatus.REJECTED: "Verification was declined. You can try again with POST /v1/kyc/sessions, or contact support.",
+    KycStatus.REJECTED: (
+        "Verification was declined (GET /v1/kyc says why). Try again with POST /v1/kyc/sessions, or contact support."
+    ),
     KycStatus.REVERIFICATION_REQUIRED: "Your verification has expired. Verify again with POST /v1/kyc/sessions.",
 }
+
+# What to tell the user for each decline reason (FR-05: "a clear next step").
+REASON_MESSAGES: dict[KycDeclineReason, str] = {
+    KycDeclineReason.ID_NOT_FOUND: (
+        "We couldn't find a record for the BVN/NIN you entered. Check the number and start a new verification."
+    ),
+    KycDeclineReason.DETAILS_MISMATCH: (
+        "The name or date of birth you entered doesn't match the record for that BVN/NIN. "
+        "Enter them exactly as on your BVN/NIN record and start a new verification."
+    ),
+    KycDeclineReason.PROVIDER_UNAVAILABLE: (
+        "The identity register couldn't be reached. This isn't your fault and doesn't use up an attempt. "
+        "Please start a new verification later."
+    ),
+    KycDeclineReason.LIVENESS_FAILED: (
+        "The selfie (liveness) check didn't pass. Use good light, face the camera, and try again, or contact support."
+    ),
+    KycDeclineReason.FACE_MISMATCH: (
+        "Your selfie didn't match the photo on your identity record. Try again in good light, or contact support."
+    ),
+    KycDeclineReason.OTHER: "Your verification was declined. You can try again, or contact support.",
+}
+
+# Declines that are not the user's fault don't use up one of their attempts.
+_FREE_RETRY_REASONS = (KycDeclineReason.PROVIDER_UNAVAILABLE.value,)
+
+
+def reason_message(verification: KycVerification | None) -> str | None:
+    if verification is None or verification.decline_reason is None:
+        return None
+    return REASON_MESSAGES[KycDeclineReason(verification.decline_reason)]
+
 
 # Used only when two events carry the SAME timestamp: the further-along state wins.
 _PROGRESS_RANK: dict[KycSessionState, int] = {
@@ -90,6 +129,7 @@ _PROGRESS_RANK: dict[KycSessionState, int] = {
     KycSessionState.CLOSED: 3,
     KycSessionState.APPROVED: 4,
     KycSessionState.REJECTED: 4,
+    KycSessionState.LOOKUP_FAILED: 4,
     KycSessionState.APPROVAL_EXPIRED: 5,
 }
 
@@ -120,7 +160,16 @@ def list_verifications(db: Session, user_id: uuid.UUID) -> list[KycVerification]
 
 
 def attempts_used(db: Session, user_id: uuid.UUID) -> int:
-    return db.scalar(select(func.count()).where(KycVerification.user_id == user_id)) or 0
+    """Attempts that count toward the cap: every session except those the registry failed to answer."""
+    return (
+        db.scalar(
+            select(func.count()).where(
+                KycVerification.user_id == user_id,
+                KycVerification.decline_reason.is_(None) | KycVerification.decline_reason.not_in(_FREE_RETRY_REASONS),
+            )
+        )
+        or 0
+    )
 
 
 def is_resumable(verification: KycVerification, now: datetime | None = None) -> bool:
@@ -255,6 +304,7 @@ def apply_result(
     provider_status: str,
     occurred_at: datetime | None,
     source: str,
+    reason: KycDeclineReason | None = None,
 ) -> str:
     """Apply a provider result to a LOCKED verification row. Returns what happened (an outcome code).
 
@@ -268,13 +318,19 @@ def apply_result(
             return "ignored_stale"
         if occurred_at == last and _PROGRESS_RANK[new_state] < _PROGRESS_RANK[current]:
             return "ignored_stale"
-    if new_state is current and provider_status == verification.provider_status:
+    new_reason = reason.value if reason else None
+    if (
+        new_state is current
+        and provider_status == verification.provider_status
+        and new_reason == verification.decline_reason
+    ):
         return "unchanged"
     if not transition_allowed(current, new_state):
         return "ignored_final"
 
     verification.state = new_state.value
     verification.provider_status = provider_status
+    verification.decline_reason = new_reason
     if occurred_at is not None:
         verification.provider_updated_at = occurred_at
     if new_state.is_decided:
@@ -296,6 +352,7 @@ def apply_result(
             "from": current.value,
             "to": new_state.value,
             "provider_status": provider_status,
+            "reason": new_reason,
             "user_status_from": old_status,
             "user_status_to": new_status,
         },
@@ -346,6 +403,7 @@ def apply_refresh(db: Session, ctx: RequestContext, verification_id: uuid.UUID, 
         provider_status=result.provider_status,
         occurred_at=None,
         source="refresh",
+        reason=result.reason,
     )
     db.commit()
     return outcome
@@ -420,5 +478,6 @@ def _process_kyc_event(db: Session, event: WebhookEvent) -> tuple[str, uuid.UUID
         provider_status=str(event.data.get("provider_status") or ""),
         occurred_at=event.occurred_at,
         source="webhook",
+        reason=KycDeclineReason(event.data["reason"]) if event.data.get("reason") else None,
     )
     return outcome, verification.id

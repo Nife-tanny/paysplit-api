@@ -12,8 +12,9 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from app.providers.didit import DiditVerificationProvider, map_state
-from app.providers.types import IdentifierType, KycCheckStatus, KycSessionState, ProviderError
+from app.providers.didit import DiditVerificationProvider, classify_decline, map_state
+from app.providers.types import IdentifierType, KycCheckStatus, KycDeclineReason, KycSessionState, ProviderError
+from tests.kyc_helpers import FAKE_BVN, lookup_decision
 
 WORKFLOW = "11111111-2222-3333-4444-555555555555"
 
@@ -162,3 +163,45 @@ def test_every_documented_didit_status_has_a_state() -> None:
     assert all(map_state(s) is not None for s in documented)
     assert map_state("approved") is None  # case-sensitive: never guess
     assert map_state("KYC Expired") is None
+
+
+# --- Why was it declined? (Simple workflows lock every lookup failure to "Declined") ---
+
+
+@pytest.mark.parametrize(
+    ("decision", "state", "reason"),
+    [
+        (lookup_decision("no_match"), KycSessionState.LOOKUP_FAILED, KycDeclineReason.ID_NOT_FOUND),
+        (
+            lookup_decision("no_match", number_found=True),
+            KycSessionState.LOOKUP_FAILED,
+            KycDeclineReason.DETAILS_MISMATCH,
+        ),
+        (lookup_decision("partial_match"), KycSessionState.LOOKUP_FAILED, KycDeclineReason.DETAILS_MISMATCH),
+        (lookup_decision("provider_error"), KycSessionState.LOOKUP_FAILED, KycDeclineReason.PROVIDER_UNAVAILABLE),
+        (lookup_decision("format_rejected"), KycSessionState.LOOKUP_FAILED, KycDeclineReason.ID_NOT_FOUND),
+        # The lookup matched but the selfie failed: that's about the person, so Rejected.
+        (lookup_decision("match", liveness="Declined"), KycSessionState.REJECTED, KycDeclineReason.LIVENESS_FAILED),
+        (
+            {"face_matches": [{"status": "Declined", "score": 12.0}]},
+            KycSessionState.REJECTED,
+            KycDeclineReason.FACE_MISMATCH,
+        ),
+        ({"liveness": {"status": "Declined"}}, KycSessionState.REJECTED, KycDeclineReason.LIVENESS_FAILED),  # v2 shape
+        ({"id_verifications": [{"status": "Declined"}]}, KycSessionState.REJECTED, KycDeclineReason.OTHER),
+        ({}, KycSessionState.REJECTED, KycDeclineReason.OTHER),  # e.g. a sandbox simulation without details
+        (None, KycSessionState.REJECTED, KycDeclineReason.OTHER),
+    ],
+)
+def test_declines_are_classified(decision, state: KycSessionState, reason: KycDeclineReason) -> None:  # noqa: ANN001
+    assert classify_decline(decision) == (state, reason)
+
+
+def test_get_status_classifies_a_declined_lookup_without_keeping_the_number() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={**lookup_decision("no_match"), "vendor_data": "user-uuid"})
+
+    result = asyncio.run(adapter(handler).get_status("sess-123"))
+    assert (result.state, result.reason) == (KycSessionState.LOOKUP_FAILED, KycDeclineReason.ID_NOT_FOUND)
+    assert result.status is KycCheckStatus.REJECTED  # the Scope's 4-value status is still "rejected"
+    assert FAKE_BVN not in repr(result)

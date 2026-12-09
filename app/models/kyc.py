@@ -17,7 +17,7 @@ from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Uni
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, Timestamps, UUIDPrimaryKey
-from app.providers.types import KycSessionState
+from app.providers.types import KycDeclineReason, KycSessionState
 
 
 class KycStatus(StrEnum):
@@ -34,6 +34,7 @@ class KycStatus(StrEnum):
 
 KYC_STATUS_SQL = ", ".join(f"'{s.value}'" for s in KycStatus)
 _STATE_SQL = ", ".join(f"'{s.value}'" for s in KycSessionState)
+_REASON_SQL = ", ".join(f"'{r.value}'" for r in KycDeclineReason)
 
 
 class KycVerification(UUIDPrimaryKey, Timestamps, Base):
@@ -43,6 +44,7 @@ class KycVerification(UUIDPrimaryKey, Timestamps, Base):
         # or Didit handing back the unfinished session we already know).
         UniqueConstraint("provider", "provider_session_id", name="uq_kyc_verifications_provider_session"),
         CheckConstraint(f"state IN ({_STATE_SQL})", name="state_valid"),
+        CheckConstraint(f"decline_reason IS NULL OR decline_reason IN ({_REASON_SQL})", name="decline_reason_valid"),
         CheckConstraint("requested_id_type IS NULL OR requested_id_type IN ('bvn', 'nin')", name="id_type_valid"),
         Index("ix_kyc_verifications_user_created", "user_id", "created_at"),
     )
@@ -61,6 +63,8 @@ class KycVerification(UUIDPrimaryKey, Timestamps, Base):
     # When the provider says the status last changed. Used to drop late, out-of-order events.
     provider_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Why it was declined (e.g. "id_not_found"), never the details themselves.
+    decline_reason: Mapped[str | None] = mapped_column(String(30))
 
     @property
     def session_state(self) -> KycSessionState:

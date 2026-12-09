@@ -25,10 +25,27 @@ Three layers, from the provider's words to what the user sees:
 | Awaiting User, Resubmitted | needs_user_action | pending | action_required |
 | In Review | in_review | in_review | pending_review |
 | Approved | approved | approved | **approved** |
-| Declined | rejected | rejected | rejected |
+| Declined, because the BVN/NIN lookup failed | lookup_failed | rejected | action_required (fix and retry) |
+| Declined, because liveness / face match failed, or no detail | rejected | rejected | rejected |
 | Abandoned, Expired | closed | pending | action_required (start again) |
 | Kyc Expired | approval_expired | pending | reverification_required |
 | (no session yet) | | | not_started |
+
+**Why a Declined can mean two things**: in a Simple Didit workflow, every lookup failure is locked to
+"Declined". The adapter reads the decision's per-step results to tell them apart:
+
+| Decision detail | `decline_reason` | User status | Message (from `GET /v1/kyc` → `reason_message`) |
+|---|---|---|---|
+| lookup `no_match`, number not in the register (or `format_rejected`) | `id_not_found` | action_required | We couldn't find a record for that BVN/NIN: check the number |
+| lookup `partial_match`, or `no_match` where the number matched | `details_mismatch` | action_required | Name or date of birth doesn't match the record |
+| lookup `provider_error` | `provider_unavailable` | action_required | Register unreachable, not your fault, try later (doesn't use an attempt) |
+| a liveness check `Declined` | `liveness_failed` | rejected | Selfie check didn't pass |
+| a face match `Declined` | `face_mismatch` | rejected | Selfie didn't match the record |
+| none of the above | `other` | rejected | Declined; try again or contact support |
+
+Both action_required and rejected users can start a new session (until the attempt cap). Only the
+reason codes are read: the decision's comparison rows also contain the number the user typed, and
+we never copy them.
 
 Only `approved` unlocks money actions. Pending review is never treated as approved.
 Unknown Didit words are ignored, never guessed (Didit's statuses are case-sensitive).

@@ -60,6 +60,7 @@ def _verification(v: KycVerification) -> KycVerificationResponse:
         check_status=state.check_status,
         provider_status=v.provider_status,
         requested_id_type=v.requested_id_type,
+        decline_reason=v.decline_reason,
         created_at=v.created_at,
         updated_at=v.updated_at,
         decided_at=v.decided_at,
@@ -127,14 +128,16 @@ def _status_response(db: DbSession, current: CurrentUser) -> KycStatusResponse:
     user = current.account
     history = kyc.list_verifications(db, user.id)
     latest = history[0] if history else None
+    used = kyc.attempts_used(db, user.id)
     status = KycStatus(user.kyc_status)
     return KycStatusResponse(
         kyc_status=status,
         kyc_status_label=kyc.STATUS_LABELS[status],
         next_step=kyc.NEXT_STEPS[status],
-        can_start_new=kyc.can_start_new(user, latest, len(history)),
+        reason_message=kyc.reason_message(latest),
+        can_start_new=kyc.can_start_new(user, latest, used),
         resume_url=latest.hosted_url if latest is not None and kyc.is_resumable(latest) else None,
-        attempts_used=len(history),
+        attempts_used=used,
         attempts_allowed=get_settings().kyc_max_attempts,
         current=_verification(latest) if latest else None,
         history=[_verification(v) for v in history],

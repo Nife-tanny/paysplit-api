@@ -18,7 +18,14 @@ from sqlalchemy.orm import Session
 from app.models import AuditLog, KycVerification, User, WebhookEventRecord
 from app.providers.email import InMemoryEmailSender
 from tests.helpers import signed_in_user
-from tests.kyc_helpers import FakeVerificationProvider, complete_profile, didit_event, send_didit
+from tests.kyc_helpers import (
+    FAKE_BVN,
+    FakeVerificationProvider,
+    complete_profile,
+    didit_event,
+    lookup_decision,
+    send_didit,
+)
 
 pytestmark = pytest.mark.usefixtures("didit_webhooks")
 
@@ -179,3 +186,80 @@ def test_forged_or_replayed_webhooks_are_rejected_and_not_recorded(api: TestClie
     assert response.status_code == 401
     assert db.scalar(select(func.count()).select_from(WebhookEventRecord)) == 0
     assert kyc_status(api, started) == "in_progress"
+
+
+# --- Lookup declines are fixable (Action required); liveness failures are Rejected ---
+
+
+@pytest.mark.parametrize(
+    ("decision", "reason", "words"),
+    [
+        (lookup_decision("no_match"), "id_not_found", "couldn't find a record"),
+        (lookup_decision("no_match", number_found=True), "details_mismatch", "doesn't match"),
+        (lookup_decision("partial_match"), "details_mismatch", "doesn't match"),
+        (lookup_decision("provider_error"), "provider_unavailable", "isn't your fault"),
+    ],
+)
+def test_lookup_decline_means_action_required_and_a_new_session_is_allowed(
+    api: TestClient,
+    db: Session,
+    started: dict,
+    fake_kyc,
+    decision: dict,
+    reason: str,
+    words: str,  # noqa: ANN001
+) -> None:
+    response = send_didit(api, event(started, "Declined", T0, decision=decision))
+    assert response.json()["outcome"] == "applied"
+    status = api.get("/v1/kyc", headers=started["headers"]).json()
+    assert status["kyc_status"] == "action_required"
+    assert status["current"]["state"] == "lookup_failed"
+    assert status["current"]["check_status"] == "rejected"  # normalized provider status stays "rejected"
+    assert status["current"]["decline_reason"] == reason
+    assert words in status["reason_message"]
+    assert status["can_start_new"] is True
+
+    fake_kyc.close_session(started["user"])  # Didit gives a new session once one is finished
+    again = api.post("/v1/kyc/sessions", headers=started["headers"]).json()
+    assert again["resumed"] is False and again["kyc_status"] == "in_progress"
+    change = db.scalars(select(AuditLog.details).where(AuditLog.action == "kyc.status_changed")).first()
+    assert change["reason"] == reason and change["user_status_to"] == "action_required"
+
+
+def test_registry_outage_does_not_use_up_an_attempt(api: TestClient, started: dict) -> None:
+    send_didit(api, event(started, "Declined", T0, decision=lookup_decision("provider_error")))
+    assert api.get("/v1/kyc", headers=started["headers"]).json()["attempts_used"] == 0
+
+
+def test_wrong_number_does_use_up_an_attempt(api: TestClient, started: dict) -> None:
+    send_didit(api, event(started, "Declined", T0, decision=lookup_decision("no_match")))
+    assert api.get("/v1/kyc", headers=started["headers"]).json()["attempts_used"] == 1
+
+
+def test_liveness_failure_is_rejected(api: TestClient, started: dict) -> None:
+    send_didit(api, event(started, "Declined", T0, decision=lookup_decision("match", liveness="Declined")))
+    status = api.get("/v1/kyc", headers=started["headers"]).json()
+    assert (status["kyc_status"], status["current"]["decline_reason"]) == ("rejected", "liveness_failed")
+    assert "selfie" in status["reason_message"]
+
+
+def test_the_typed_identity_number_is_never_stored(api: TestClient, db: Session, started: dict) -> None:
+    send_didit(api, event(started, "Declined", T0, decision=lookup_decision("no_match", number_found=True)))
+    everything = " ".join(
+        str(row)
+        for model in (WebhookEventRecord, AuditLog, KycVerification)
+        for row in db.execute(select(model.__table__)).all()
+    )
+    assert FAKE_BVN not in everything
+
+
+def test_lookup_failure_is_final_for_that_session(api: TestClient, started: dict) -> None:
+    send_didit(api, event(started, "Declined", T0, decision=lookup_decision("no_match")))
+    late = send_didit(api, event(started, "In Progress", T0 + 5, event_id="evt-late-progress"))
+    assert late.json()["outcome"] == "ignored_final"
+    assert kyc_status(api, started) == "action_required"
+
+
+def test_pending_review_is_still_handled_if_didit_ever_sends_it(api: TestClient, started: dict) -> None:
+    assert send_didit(api, event(started, "In Review", T0)).json()["outcome"] == "applied"
+    assert kyc_status(api, started) == "pending_review"

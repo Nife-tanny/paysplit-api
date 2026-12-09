@@ -22,6 +22,7 @@ from app.providers.didit import DiditVerificationProvider, canonical_json
 from app.providers.router import RegionRouter
 from app.providers.types import (
     IdentifierType,
+    KycDeclineReason,
     KycResult,
     KycSession,
     KycSessionState,
@@ -41,6 +42,7 @@ DIDIT_WORDS = {
     KycSessionState.IN_REVIEW: "In Review",
     KycSessionState.APPROVED: "Approved",
     KycSessionState.REJECTED: "Declined",
+    KycSessionState.LOOKUP_FAILED: "Declined",
     KycSessionState.CLOSED: "Abandoned",
     KycSessionState.APPROVAL_EXPIRED: "Kyc Expired",
 }
@@ -54,6 +56,7 @@ class FakeVerificationProvider(VerificationProvider):
         self.status_calls: list[str] = []
         self.fail = False
         self.next_result: dict[str, KycSessionState] = {}
+        self.next_reason: dict[str, KycDeclineReason] = {}
         self.vendor_override: str | None = None
         self._open: dict[str, str] = {}  # user_reference -> unfinished session id
         self._lock = threading.Lock()
@@ -100,6 +103,7 @@ class FakeVerificationProvider(VerificationProvider):
             state=state,
             provider_status=DIDIT_WORDS[state],
             user_reference=user,
+            reason=self.next_reason.get(provider_session_id),
         )
 
     def handle_webhook(self, headers: Mapping[str, str], raw_body: bytes) -> WebhookEvent:
@@ -140,6 +144,7 @@ def didit_event(
     created_at: int,
     event_id: str | None = None,
     webhook_type: str = "status.updated",
+    decision: dict | None = None,
 ) -> dict:
     return {
         "event_id": event_id or f"evt_{session_id}_{status}_{created_at}",
@@ -151,7 +156,8 @@ def didit_event(
         "status": status,
         "vendor_data": vendor_data,
         # A real decision holds name/DOB: the app must never store or log it.
-        "decision": {"id_verifications": [{"first_name": "Testy", "last_name": "McTest", "status": status}]},
+        "decision": decision
+        or {"id_verifications": [{"first_name": "Testy", "last_name": "McTest", "status": status}]},
     }
 
 
@@ -160,3 +166,38 @@ def send_didit(api: TestClient, payload: dict, secret: str = DIDIT_SECRET, ts: i
     signature = hmac.new(secret.encode(), canonical_json(payload), hashlib.sha256).hexdigest()
     headers = {"x-signature-v2": signature, "x-timestamp": str(ts if ts is not None else int(time.time()))}
     return api.post("/webhooks/didit", content=body, headers=headers)
+
+
+FAKE_BVN = "22222222222"  # obviously fake; used to prove the typed number is never stored
+
+
+def lookup_decision(outcome: str, *, number_found: bool = False, liveness: str | None = None) -> dict:
+    """A Didit v3 decision shaped like a Nigerian BVN/NIN lookup result."""
+    comparison = [
+        {
+            "field": "identification_number",
+            "label": "BVN",
+            "provided": FAKE_BVN,
+            "record": FAKE_BVN if number_found else None,
+            "result": "match" if number_found else "no_match",
+        },
+        {"field": "full_name", "provided": "Testy McTest", "record": "Other Person", "result": "no_match"},
+    ]
+    decision: dict = {
+        "status": "Declined",
+        "id_verifications": [
+            {
+                "status": "Declined",
+                "verification_method": "id_lookup",
+                "id_lookup": {
+                    "source": "nga_national_id",
+                    "outcome": outcome,
+                    "comparison": comparison if outcome != "provider_error" else [],
+                    "source_errors": [{"code": "TIMEOUT"}] if outcome == "provider_error" else [],
+                },
+            }
+        ],
+    }
+    if liveness:
+        decision["liveness_checks"] = [{"status": liveness, "method": "PASSIVE"}]
+    return decision

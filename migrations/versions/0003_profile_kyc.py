@@ -53,6 +53,7 @@ def upgrade() -> None:
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("provider_updated_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("decided_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("decline_reason", sa.String(length=30), nullable=True),
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
@@ -61,7 +62,13 @@ def upgrade() -> None:
             name=op.f("ck_kyc_verifications_id_type_valid"),
         ),
         sa.CheckConstraint(
-            "state IN ('open', 'needs_user_action', 'in_review', 'approved', 'rejected', 'closed', 'approval_expired')",
+            "decline_reason IS NULL OR decline_reason IN ('id_not_found', 'details_mismatch', "
+            "'provider_unavailable', 'liveness_failed', 'face_mismatch', 'other')",
+            name=op.f("ck_kyc_verifications_decline_reason_valid"),
+        ),
+        sa.CheckConstraint(
+            "state IN ('open', 'needs_user_action', 'in_review', 'approved', 'rejected', 'lookup_failed', "
+            "'closed', 'approval_expired')",
             name=op.f("ck_kyc_verifications_state_valid"),
         ),
         sa.ForeignKeyConstraint(

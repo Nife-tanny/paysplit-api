@@ -29,6 +29,7 @@ from app.providers.types import (
     IdentifierType,
     InvalidWebhookSignature,
     KycCheckStatus,
+    KycDeclineReason,
     KycResult,
     KycSession,
     KycSessionState,
@@ -72,6 +73,67 @@ def map_status(didit_status: str) -> KycCheckStatus:
     """The Scope's four-value status. Unknown words count as "pending", never "approved"."""
     state = map_state(didit_status)
     return state.check_status if state else KycCheckStatus.PENDING
+
+
+def _items(decision: dict[str, Any], plural: str, singular: str) -> list[dict[str, Any]]:
+    """Didit v3 uses lists ("liveness_checks"); v2 used one object ("liveness"). Accept both."""
+    value = decision.get(plural)
+    if value is None:
+        value = decision.get(singular)
+    if isinstance(value, dict):
+        value = [value]
+    return [item for item in value or [] if isinstance(item, dict)]
+
+
+def classify_decline(decision: Any) -> tuple[KycSessionState, KycDeclineReason]:
+    """For a "Declined" session: was it the BVN/NIN lookup (fixable, retry) or the person (rejected)?
+
+    In a Simple Didit workflow every lookup failure is locked to "Declined", so the
+    overall status alone can't tell "typo in the NIN" from "failed the liveness check".
+    The decision's per-step results can. We read ONLY status/outcome/result fields here:
+    the lookup's comparison rows also hold the number the user typed, which we never copy.
+    """
+    if not isinstance(decision, dict):
+        return KycSessionState.REJECTED, KycDeclineReason.OTHER
+
+    # 1. The person: a failed liveness or face match is a real rejection.
+    if any(item.get("status") == "Declined" for item in _items(decision, "liveness_checks", "liveness")):
+        return KycSessionState.REJECTED, KycDeclineReason.LIVENESS_FAILED
+    if any(item.get("status") == "Declined" for item in _items(decision, "face_matches", "face_match")):
+        return KycSessionState.REJECTED, KycDeclineReason.FACE_MISMATCH
+
+    # 2. The lookup: Didit's documented outcomes are match, partial_match, no_match,
+    #    provider_error and format_rejected.
+    for item in _items(decision, "id_verifications", "id_verification"):
+        lookup = item.get("id_lookup")
+        if not isinstance(lookup, dict):
+            continue
+        outcome = lookup.get("outcome")
+        if outcome == "provider_error" or (outcome is None and lookup.get("source_errors")):
+            return KycSessionState.LOOKUP_FAILED, KycDeclineReason.PROVIDER_UNAVAILABLE
+        if outcome == "partial_match":
+            return KycSessionState.LOOKUP_FAILED, KycDeclineReason.DETAILS_MISMATCH
+        if outcome == "no_match":
+            rows = [row for row in lookup.get("comparison") or [] if isinstance(row, dict)]
+            number_found = any(
+                row.get("field") == "identification_number" and row.get("result") == "match" for row in rows
+            )
+            # The number exists in the register, but the name/date of birth didn't match it.
+            reason = KycDeclineReason.DETAILS_MISMATCH if number_found else KycDeclineReason.ID_NOT_FOUND
+            return KycSessionState.LOOKUP_FAILED, reason
+        if outcome == "format_rejected":
+            return KycSessionState.LOOKUP_FAILED, KycDeclineReason.ID_NOT_FOUND
+
+    # 3. Anything else (age limit, fraud signals, a sandbox simulation without details).
+    return KycSessionState.REJECTED, KycDeclineReason.OTHER
+
+
+def resolve_state(didit_status: str, decision: Any) -> tuple[KycSessionState | None, KycDeclineReason | None]:
+    """Didit status + decision -> our state, and a reason when declined."""
+    state = map_state(didit_status)
+    if state is KycSessionState.REJECTED:
+        return classify_decline(decision)
+    return state, None
 
 
 def _parse_iso(value: Any) -> datetime | None:
@@ -179,7 +241,8 @@ class DiditVerificationProvider(VerificationProvider):
         response = await self._request("GET", f"/v3/session/{provider_session_id}/decision/")
         body = self._json(response)
         raw_status = str(body.get("status", ""))
-        state = map_state(raw_status)
+        # The decision endpoint's body IS the decision (id_verifications, liveness_checks, ...).
+        state, reason = resolve_state(raw_status, body)
         if response.status_code != 200 or state is None:
             raise ProviderError(f"Didit decision lookup failed (HTTP {response.status_code})")
         # The decision also holds the person's name, date of birth and ID details.
@@ -190,6 +253,7 @@ class DiditVerificationProvider(VerificationProvider):
             state=state,
             provider_status=raw_status,
             user_reference=body.get("vendor_data"),
+            reason=reason,
         )
 
     @staticmethod
@@ -224,7 +288,7 @@ class DiditVerificationProvider(VerificationProvider):
             raise InvalidWebhookSignature("Didit signature mismatch")
 
         raw_status = str(payload.get("status", ""))
-        state = map_state(raw_status)
+        state, reason = resolve_state(raw_status, payload.get("decision"))
         created = payload.get("created_at") or payload.get("timestamp")
         occurred_at = datetime.fromtimestamp(created, UTC) if isinstance(created, int | float) else None
         return WebhookEvent(
@@ -240,6 +304,7 @@ class DiditVerificationProvider(VerificationProvider):
                 "status": map_status(raw_status).value,
                 # None for a status we don't recognise: the KYC service then ignores the event.
                 "state": state.value if state else None,
+                "reason": reason.value if reason else None,
                 "webhook_type": payload.get("webhook_type"),
                 "environment": payload.get("environment"),
             },

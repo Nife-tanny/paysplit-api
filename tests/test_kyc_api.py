@@ -245,3 +245,18 @@ def test_start_is_rate_limited(
     codes = [api.post("/v1/kyc/sessions", headers=headers).status_code for _ in range(11)]
     assert codes[:10] == [200] * 10
     assert codes[10] == 429
+
+
+def test_refresh_picks_up_a_lookup_decline_reason(
+    api: TestClient, outbox: InMemoryEmailSender, db: Session, fake_kyc: FakeVerificationProvider
+) -> None:
+    from app.providers.types import KycDeclineReason
+
+    headers = ready_user(api, outbox)
+    api.post("/v1/kyc/sessions", headers=headers)
+    session_id = db.scalars(select(KycVerification.provider_session_id)).one()
+    fake_kyc.next_result[session_id] = KycSessionState.LOOKUP_FAILED
+    fake_kyc.next_reason[session_id] = KycDeclineReason.DETAILS_MISMATCH
+    body = api.post("/v1/kyc/refresh", headers=headers).json()
+    assert (body["outcome"], body["kyc_status"]) == ("applied", "action_required")
+    assert body["current"]["decline_reason"] == "details_mismatch"

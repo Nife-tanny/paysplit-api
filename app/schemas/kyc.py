@@ -6,7 +6,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.kyc import KycStatus
-from app.providers.types import IdentifierType, KycCheckStatus, KycSessionState
+from app.providers.types import IdentifierType, KycCheckStatus, KycDeclineReason, KycSessionState
 
 
 class StartKycRequest(BaseModel):
@@ -27,6 +27,10 @@ class KycVerificationResponse(BaseModel):
     check_status: KycCheckStatus = Field(description="Normalized result: pending, in_review, approved or rejected.")
     provider_status: str = Field(description="The provider's own wording, for support.", examples=["In Review"])
     requested_id_type: IdentifierType | None
+    decline_reason: KycDeclineReason | None = Field(
+        description="Why it was declined: id_not_found, details_mismatch, provider_unavailable (these three mean "
+        "'fix it and retry', status action_required), liveness_failed, face_mismatch or other (status rejected)."
+    )
     created_at: datetime
     updated_at: datetime
     decided_at: datetime | None
@@ -48,6 +52,7 @@ class KycStatusResponse(BaseModel):
     kyc_status: KycStatus
     kyc_status_label: str
     next_step: str | None
+    reason_message: str | None = Field(description="Plain-language reason when the latest attempt was declined.")
     can_start_new: bool = Field(description="Whether POST /v1/kyc/sessions would create a NEW attempt.")
     resume_url: str | None = Field(description="Link to continue an unfinished verification, if there is one.")
     attempts_used: int
