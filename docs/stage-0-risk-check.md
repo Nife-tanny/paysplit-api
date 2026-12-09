@@ -40,12 +40,47 @@ Other findings:
   keep-alive ping matters, and stage 3 also re-checks pending sessions with
   the decision API.
 
-## The payments decision (needs Nife)
+## The payments decision
 
-Paystack blocks the two most important payment features (dedicated salary
-account and transfers) for "starter" (unregistered) businesses. Both are
-required by the brief. Options are in `docs/decisions.md` under
-"OPEN: payment provider for salary accounts and payouts".
+Decided by Nife on Dec 9: **Flutterwave test mode** for salary accounts and payouts
+(exact Paystack errors and reasoning in `docs/decisions.md`).
+
+## Flutterwave re-check (Dec 9, ~4 AM Lagos)
+
+Run with `python scripts/sandbox_check.py flutterwave` (needs `FLUTTERWAVE_SECRET_KEY`;
+the cloud environment needed `api.flutterwave.com` added to its allowed hosts).
+
+| # | Check | Result | What it means |
+|---|-------|--------|---------------|
+| F1 | List Nigerian banks | ✅ 598 banks | Bank picker works. |
+| F2 | Account-name lookup (Access `044` / `0690000031`) | ❌ `503 An error occurred. Please contact support` (3 tries) | Flutterwave's test-mode lookup is down or unsupported for this account. Paystack's lookup works, so stage 4 can use Paystack for lookup only. |
+| F3 | Balance | ✅ NGN 0 | Test wallet exists. |
+| F4 | **Static virtual account** (permanent, fake test BVN) | ✅ created, bank "Mock Bank" | **FR-07 salary account works.** Needs a BVN/NIN: in test mode a fake value works; never send a real one. |
+| F5 | Dynamic virtual account | ✅ (one-off run) | Not needed, but available. |
+| F6 | Beneficiary | ✅ first run; ❌ 503 on a repeat for the same account | Possibly a duplicate-beneficiary error shown as 503. We don't depend on it: transfers can go straight to bank + account number. |
+| F7 | **Transfer** (mock success / mock failure) | ❌ `400 Please enable IP Whitelisting to access this service` | **Needs Nife**: turn on IP whitelisting in the Flutterwave dashboard and add the server IPs (see below). |
+| F8 | Duplicate transfer reference | ⚠️ not testable until F7 works | |
+| F9 | **Pay-in** (test-mode bank-transfer charge) | ✅ `Charge initiated`, then `successful` within 20 s | A real provider pay-in can be triggered by API. Fits the admin salary pay-in (FR-32); its `charge.completed` webhook is what confirms salary. |
+
+Important differences from Paystack, for the adapter (stage 5/7):
+- Flutterwave amounts are in **naira** (e.g. `100` = NGN 100), not kobo. The adapter converts
+  at the boundary; the ledger and split engine stay in kobo.
+- Payments **into** the static virtual account can't be simulated by API in test mode
+  (not documented). The admin pay-in uses the bank-transfer charge instead, tagged with the
+  user's reference, and goes through the same webhook and split logic.
+- Webhook check: Flutterwave sends a `verif-hash` header equal to a secret hash we choose in
+  the dashboard (stage 5 adds `FLUTTERWAVE_SECRET_HASH`).
+
+### Needs Nife: turn on IP whitelisting (for transfers)
+1. Flutterwave dashboard (Test mode) > **Settings** > **Whitelisted IP addresses** (some
+   dashboards put it under Settings > API Keys / Security).
+2. Turn whitelisting on and add:
+   - **Render's outbound IPs**: Render > your service > **Connect** (top right) > **Outbound**
+     tab lists them. Add every address shown. (Available once the service exists.)
+   - **Your laptop's IP**, to run the check yourself: search "what is my IP" and add it.
+3. Then run `python scripts/sandbox_check.py flutterwave` on your laptop (with keys in `.env`).
+   F7 should pass, F8 should be refused as a duplicate.
+   The cloud coding environment's outgoing IP isn't fixed, so I can't whitelist it.
 
 ## Webhook checks left for the morning (need the deployed URL)
 
@@ -61,5 +96,5 @@ required by the brief. Options are in `docs/decisions.md` under
    `"provider": "didit", "event_type": "kyc.updated"` with the status.
 3. **Forged webhook is rejected**: `curl -i -X POST https://<render-url>/webhooks/paystack -d '{}'`
    must return `401`.
-4. **Payout webhooks** (`transfer.success` / `transfer.failed`): blocked until
-   the payments decision is made.
+4. **Payout and Flutterwave webhooks**: the Flutterwave receiver is built in stage 5;
+   transfer webhooks are checked once IP whitelisting is on (stage 7).
