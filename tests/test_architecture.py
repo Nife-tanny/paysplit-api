@@ -43,3 +43,10 @@ def test_core_code_never_imports_a_provider_adapter() -> None:
             if name in ADAPTER_MODULES or name.split(".")[0] in VENDOR_SDKS:
                 offenders.append(f"{path.relative_to(APP_DIR)} imports {name}")
     assert offenders == []
+
+
+def test_ledger_and_wallets_do_not_depend_on_any_provider_code() -> None:
+    """Stricter for money code: not even the provider ports. The ledger only knows accounts and amounts."""
+    for module in ("services/ledger.py", "services/wallets.py", "models/ledger.py", "models/wallet.py"):
+        imported = _imports(APP_DIR / module)
+        assert not [name for name in imported if name.startswith("app.providers")], module

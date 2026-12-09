@@ -53,3 +53,20 @@ def login(client: TestClient, email: str = "ada@example.com", password: str = PA
 
 def bearer(tokens: dict) -> dict[str, str]:
     return {"Authorization": f"Bearer {tokens['access_token']}"}
+
+
+def new_user(db, email: str = "ada@example.com"):  # noqa: ANN001, ANN201
+    """A verified user inserted straight into the database (for ledger tests that don't need HTTP)."""
+    from app.db.base import utcnow
+    from app.models import User
+
+    user = User(email=email, first_name="Ada", last_name="Obi", password_hash="x", email_verified_at=utcnow())
+    db.add(user)
+    db.commit()
+    return user
+
+
+def signed_in_user(client: TestClient, outbox: InMemoryEmailSender, email: str = "ada@example.com") -> dict[str, str]:
+    """Sign up, verify and sign in through the API. Returns the Authorization header."""
+    create_verified_user(client, outbox, email)
+    return bearer(login(client, email))

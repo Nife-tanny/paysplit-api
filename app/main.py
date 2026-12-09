@@ -8,7 +8,7 @@ import sentry_sdk
 from fastapi import FastAPI
 
 from app import __version__
-from app.api import admin_auth, auth, health, users, webhooks
+from app.api import admin_auth, admin_ledger, auth, health, users, wallets, webhooks
 from app.core.config import get_settings
 from app.core.errors import ErrorResponse, register_error_handlers
 from app.core.logging import configure_logging, get_logger
@@ -27,6 +27,12 @@ currency stated explicitly. Floats are never used for money.
 `Authorization: Bearer <access_token>`. Access tokens last 15 minutes; get a new pair with
 `POST /v1/auth/refresh` (refresh tokens rotate on every use). Admins use the separate
 `/v1/admin/auth/*` endpoints; customer and admin tokens are not interchangeable.
+
+**Ledger**: every money movement is a balanced double-entry transaction with a unique
+reference. Balances are always calculated from the ledger, never stored or edited.
+
+**Lists** are paginated with `limit` (1-100, default 20) and `offset`, and return
+`{"data": [...], "pagination": {"limit", "offset", "total"}}`.
 
 **Rate limits**: sensitive endpoints answer `429` with a `Retry-After` header when called too often.
 """
@@ -59,7 +65,9 @@ def create_app() -> FastAPI:
     app.include_router(webhooks.router)
     app.include_router(auth.router)
     app.include_router(users.router)
+    app.include_router(wallets.router)
     app.include_router(admin_auth.router)
+    app.include_router(admin_ledger.router)
 
     get_logger(__name__).info("app_started", environment=settings.environment, version=__version__)
     return app

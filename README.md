@@ -8,10 +8,11 @@ ledger, scheduler, payments). There is no UI.
 Built for the Talent Nation backend assessment. Source of truth: PRD v1.2, the Project
 Scope and the Backend role brief.
 
-> **Status: stage 1 (database + auth).** PostgreSQL with migrations; sign up, email
-> verification, sign in, rotating refresh tokens with revocable sessions, password reset,
-> rate limiting, an append-only audit log and separate admin login. Ledger and the money
-> flow follow in later stages (see the roadmap below). Auth guide: [`docs/auth.md`](docs/auth.md).
+> **Status: stage 2 (ledger + wallets).** Stage 1 gave PostgreSQL with migrations and full
+> authentication (sign up, email verification, revocable sessions, password reset, rate limiting,
+> append-only audit log, separate admin login). Stage 2 adds a double-entry ledger in kobo that the
+> database itself keeps balanced and append-only, and wallet management. The money flow follows in
+> later stages (see the roadmap below). Guides: [`docs/auth.md`](docs/auth.md), [`docs/ledger.md`](docs/ledger.md).
 
 ## Tech stack
 
@@ -91,6 +92,11 @@ Calls the real sandboxes and prints only statuses (never keys). Results and what
   request, so sign-out is instant; refresh tokens rotate and a re-used one ends the session.
   Answers never reveal whether an email has an account. Admins are a separate table with
   their own token audience and are created only from the command line.
+- **Ledger**: every movement is a balanced double-entry transaction with a unique reference;
+  balances are always summed from entries, never stored. PostgreSQL refuses edits, deletes,
+  unbalanced transactions and duplicate references; postings lock accounts in a fixed order so
+  parallel requests can't overspend. Corrections are reversal transactions.
+- **Wallets** are archived, not deleted, and can't be archived while they hold money.
 - **Audit log** rows are written in the same transaction as the action, and a database
   trigger forbids changing or deleting them.
 - **Secrets** come only from environment variables, are typed as `SecretStr` so they don't
@@ -124,8 +130,8 @@ Testing webhooks on your laptop with ngrok: [`docs/local-webhooks.md`](docs/loca
 ## Roadmap
 
 0. Foundation, provider interfaces, CI, deploy config, sandbox risk check
-1. Database + auth (sign up, email verification, sessions, password reset, rate limiting, audit log, admin login) ← *this stage*
-2. Double-entry ledger (kobo) + wallets
+1. Database + auth (sign up, email verification, sessions, password reset, rate limiting, audit log, admin login)
+2. Double-entry ledger (kobo) + wallets ← *this stage*
 3. Profile + KYC via Didit + limits
 4. Beneficiaries (account lookup) + split rules + expected salary date
 5. Salary collection account + pay-in webhook + admin pay-in
