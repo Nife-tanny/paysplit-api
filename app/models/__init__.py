@@ -15,6 +15,14 @@ from app.models.salary import (
     SalaryAccountStatus,
     SalaryPayment,
 )
+from app.models.split import (
+    AllocationStatus,
+    ExecutionStatus,
+    ExecutionTrigger,
+    SkipReason,
+    SplitAllocation,
+    SplitExecution,
+)
 from app.models.split_rule import AllocationType, DestinationType, RuleStatus, SplitRule
 from app.models.user import User
 from app.models.wallet import Wallet, WalletCategory
@@ -39,6 +47,12 @@ __all__ = [
     "SalaryPayment",
     "RuleStatus",
     "SplitRule",
+    "AllocationStatus",
+    "ExecutionStatus",
+    "ExecutionTrigger",
+    "SkipReason",
+    "SplitAllocation",
+    "SplitExecution",
     "KycStatus",
     "KycVerification",
     "LedgerAccount",

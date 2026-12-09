@@ -457,10 +457,38 @@ def allocate_to_wallet(
     )
 
 
+def reserve_for_payout(
+    db: Session,
+    *,
+    user_id: uuid.UUID,
+    amount_kobo: int,
+    reference: str,
+    description: str,
+    details: dict[str, Any] | None = None,
+) -> PostResult:
+    """Set salary aside for a beneficiary transfer (split engine, stage 6).
+
+    The money leaves the user's salary balance at once (so later rules can't use it again)
+    and waits in payouts_in_transit until the provider confirms the transfer (stage 7:
+    settle) or it fails (stage 7: reverse back to the salary account).
+    """
+    salary = get_salary_account(db, user_id)
+    transit = get_system_account(db, AccountType.PAYOUTS_IN_TRANSIT)
+    return post_transaction(
+        db,
+        reference=reference,
+        kind=TransactionKind.BENEFICIARY_TRANSFER,
+        lines=[Line(salary, Side.DEBIT, amount_kobo), Line(transit, Side.CREDIT, amount_kobo)],
+        description=description,
+        user_id=user_id,
+        details=details,
+    )
+
+
 def move_wallet_to_salary(
     db: Session, *, wallet: Wallet, amount_kobo: int, reference: str, details: dict[str, Any] | None = None
 ) -> PostResult:
-    """Wallet back to salary account (FR-11, optional). Not exposed as an endpoint yet."""
+    """Wallet back to salary account (FR-11): an internal move, no provider involved."""
     salary = get_salary_account(db, wallet.user_id, wallet.currency)
     wallet_account = get_wallet_account(db, wallet.id)
     return post_transaction(
