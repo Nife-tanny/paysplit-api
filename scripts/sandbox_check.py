@@ -9,11 +9,15 @@ Safety rules this script follows:
 - Only status codes, provider messages and non-sensitive fields are printed.
 - Test-mode keys only: the script refuses to run with a live Paystack or Flutterwave key.
 
-Run:  python scripts/sandbox_check.py            (all checks)
-      python scripts/sandbox_check.py paystack   (only Paystack)
-      python scripts/sandbox_check.py didit      (only Didit)
-      python scripts/sandbox_check.py flutterwave  (only Flutterwave)
-      python scripts/sandbox_check.py lookup     (demo beneficiary account on both lookups)
+Keys come from the environment, or from the repo's .env file (loaded automatically; a variable
+already set in the shell wins over the same name in .env).
+
+Run:  python scripts/sandbox_check.py               (all checks except flutterwave_v4)
+      python scripts/sandbox_check.py paystack      (only Paystack)
+      python scripts/sandbox_check.py didit         (only Didit)
+      python scripts/sandbox_check.py flutterwave   (only Flutterwave v3)
+      python scripts/sandbox_check.py flutterwave_v4  (v4 developer-sandbox payouts; needs the V4 keys)
+      python scripts/sandbox_check.py lookup        (demo beneficiary account on both lookups)
 """
 
 from __future__ import annotations
@@ -25,16 +29,30 @@ import time
 from pathlib import Path
 from typing import Any
 
+import anyio
 import httpx
+from dotenv import load_dotenv
 from pydantic import SecretStr
 
 # Let the script import the app's own adapters when run as `python scripts/sandbox_check.py`.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.providers.account_lookup import AccountLookupError  # noqa: E402
-from app.providers.flutterwave import FlutterwaveAccountNameResolver  # noqa: E402
+from app.providers.flutterwave import (  # noqa: E402
+    FlutterwaveAccountNameResolver,
+    is_duplicate_reference_message,
+)
+from app.providers.flutterwave_v4 import (  # noqa: E402
+    V4_SANDBOX_BASE_URL,
+    V4_TOKEN_URL,
+    FlutterwaveV4Payouts,
+    is_duplicate_refusal,
+    to_wire_reference,
+)
 from app.providers.paystack import PaystackAccountNameResolver  # noqa: E402
+from app.providers.types import Money, ProviderError, TransferNotSent, TransferRequest  # noqa: E402
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 PAYSTACK_BASE = "https://api.paystack.co"
 FLUTTERWAVE_BASE = "https://api.flutterwave.com/v3"
 DIDIT_BASE = "https://verification.didit.me"
@@ -51,6 +69,34 @@ def mask(value: str | None, keep: int = 4) -> str:
     if not value:
         return "<none>"
     return "*" * max(len(value) - keep, 0) + value[-keep:]
+
+
+def load_env_file(path: Path = REPO_ROOT / ".env") -> bool:
+    """Load KEY=value lines from .env into os.environ. Returns False when there is no file.
+
+    override=False: a variable already set in the shell (or by the host) is never replaced, so
+    `FLUTTERWAVE_SECRET_KEY=... python scripts/sandbox_check.py` still wins over .env.
+    """
+    if not path.is_file():
+        return False
+    load_dotenv(path, override=False)
+    return True
+
+
+def duplicate_reference_verdict(first_accepted: bool, code: int, message: str) -> tuple[bool, str]:
+    """Did the provider refuse a repeated transfer reference, specifically BECAUSE it is a duplicate?
+
+    Passing on "any error" proved nothing: on Dec 9 this check passed on "merchant is not enabled to
+    make transfers". Now it passes only when (1) the first transfer was accepted, and (2) the
+    repeat was refused with a duplicate-reference message. Everything else fails, with the reason.
+    """
+    if not first_accepted:
+        return False, f"can't test: the first transfer wasn't accepted, so a refusal proves nothing ({message!r})"
+    if code == 200:
+        return False, "the repeated reference was ACCEPTED: duplicate protection not shown"
+    if not is_duplicate_reference_message(message):
+        return False, f"refused, but not for a duplicate reference: HTTP {code}, {message!r}"
+    return True, f"refused as a duplicate: HTTP {code}, {message!r}"
 
 
 def report(name: str, ok: bool, detail: str) -> dict[str, Any]:
@@ -193,13 +239,8 @@ def paystack_checks() -> list[dict[str, Any]]:
                 "currency": "NGN",
             },
         )
-        results.append(
-            report(
-                "paystack.transfer_duplicate_reference",
-                True,
-                f"HTTP {code2}, message={body2.get('message')!r} (expect rejection)",
-            )
-        )
+        ok, detail = duplicate_reference_verdict(code == 200, code2, str(body2.get("message") or ""))
+        results.append(report("paystack.transfer_duplicate_reference", ok, detail))
 
         # 8c. Verify by reference (used by reconciliation before any retry).
         code3, body3 = call("GET", f"/transfer/verify/{reference}")
@@ -327,22 +368,17 @@ def flutterwave_checks() -> list[dict[str, Any]]:
         "narration": "PaySplit sandbox check",
     }
     code, body = call("POST", "/transfers", json={**transfer, "reference": ok_reference})
+    first_accepted = code == 200
     results.append(
         report(
             "flutterwave.transfer_mock_success",
-            code == 200,
+            first_accepted,
             f"HTTP {code}, message={body.get('message')!r}, status={(body.get('data') or {}).get('status')!r}",
         )
     )
     code, body = call("POST", "/transfers", json={**transfer, "reference": ok_reference})
-    results.append(
-        report(
-            "flutterwave.transfer_duplicate_reference",
-            # Only a real "duplicate" refusal counts; an IP-whitelisting error proves nothing.
-            code != 200 and "whitelist" not in str(body.get("message", "")).lower(),
-            f"HTTP {code}, message={body.get('message')!r}",
-        )
-    )
+    ok, detail = duplicate_reference_verdict(first_accepted, code, str(body.get("message") or ""))
+    results.append(report("flutterwave.transfer_duplicate_reference", ok, detail))
     code, body = call("POST", "/transfers", json={**transfer, "reference": f"psck_{stamp}_bad_PMCK_ST_F"})
     results.append(
         report("flutterwave.transfer_mock_failure", code == 200, f"HTTP {code}, message={body.get('message')!r}")
@@ -367,6 +403,144 @@ def flutterwave_checks() -> list[dict[str, Any]]:
         results.append(
             report("flutterwave.payin_verify_after_20s", status == "successful", f"HTTP {code}, status={status!r}")
         )
+    return results
+
+
+def flutterwave_v4_checks() -> list[dict[str, Any]]:
+    """Flutterwave v4 developer-sandbox payouts (the FLUTTERWAVE_PAYOUT_API=v4 route).
+
+    Uses the app's own v4 adapter for the real flow, plus a few raw calls that print the shape of
+    v4's answers (field names only, no personal data), so the adapter can be adjusted if needed.
+    Calls go DIRECT from this machine (no Fixie): an IP-whitelisting refusal here tells us the v4
+    sandbox whitelists IPs. X-Scenario-Key makes the sandbox decide each outcome.
+    """
+    client_id = os.environ.get("FLUTTERWAVE_V4_CLIENT_ID", "")
+    client_secret = os.environ.get("FLUTTERWAVE_V4_CLIENT_SECRET", "")
+    base_url = os.environ.get("FLUTTERWAVE_V4_BASE_URL", V4_SANDBOX_BASE_URL)
+    if not client_id or not client_secret:
+        return [report("flutterwave_v4.keys", False, "FLUTTERWAVE_V4_CLIENT_ID / _CLIENT_SECRET missing")]
+    if "developersandbox" not in base_url:
+        return [report("flutterwave_v4.keys", False, "FLUTTERWAVE_V4_BASE_URL is not the sandbox; refusing to run")]
+    results: list[dict[str, Any]] = []
+    stamp = str(int(time.time()))
+
+    # 1. Login (client credentials -> access token). Only the outcome is printed, never the token.
+    r = httpx.post(
+        V4_TOKEN_URL,
+        data={"client_id": client_id, "client_secret": client_secret, "grant_type": "client_credentials"},
+        timeout=30,
+    )
+    token = (r.json() if r.headers.get("content-type", "").startswith("application/json") else {}).get("access_token")
+    results.append(report("flutterwave_v4.token", bool(token), f"HTTP {r.status_code}, token_returned={bool(token)}"))
+    if not token:
+        return results
+
+    def adapter(mock: str) -> FlutterwaveV4Payouts:
+        return FlutterwaveV4Payouts(
+            SecretStr(client_id), SecretStr(client_secret), base_url=base_url, test_transfer_mock=mock, use_proxy=False
+        )
+
+    def request(reference: str) -> TransferRequest:
+        return TransferRequest(
+            reference=reference,
+            bank_code=FLW_TEST_BANK,
+            account_number=FLW_TEST_ACCOUNT,
+            account_name="Forrest Green",
+            amount=Money(100_00),  # ₦100, the documented minimum
+            narration="PaySplit v4 sandbox check",
+        )
+
+    async def send(mock: str, reference: str) -> tuple[bool, str, str | None]:
+        try:
+            result = await adapter(mock).transfer(request(reference), "100.00")
+            transfer_id = result.provider_transfer_id
+            return True, f"status={result.provider_status}, id={transfer_id}", transfer_id
+        except TransferNotSent as exc:
+            return False, f"not sent: {exc.code}: {exc}", None
+        except ProviderError as exc:
+            return False, f"unknown outcome: {exc}", None
+
+    # 2. Success scenario through the app's adapter.
+    ok_reference = f"psck_{stamp}_v4ok"
+    ok, detail, transfer_id = anyio.run(send, "success", ok_reference)
+    results.append(report("flutterwave_v4.transfer_scenario_successful", ok, detail))
+
+    # 3. Same reference + same idempotency key (what the worker does after a timeout): same transfer back.
+    ok2, detail2, transfer_id2 = anyio.run(send, "success", ok_reference)
+    same = ok and ok2 and transfer_id == transfer_id2
+    results.append(report("flutterwave_v4.resend_same_key_returns_same_transfer", same, detail2))
+
+    # 4. Same reference, DIFFERENT idempotency key: must be refused specifically as a duplicate.
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "X-Trace-Id": f"psck{stamp}trace",
+        "X-Idempotency-Key": f"psck{stamp}otherkey",
+        "X-Scenario-Key": "scenario:successful",
+    }
+    body = {
+        "action": "instant",
+        "type": "bank",
+        "reference": to_wire_reference(ok_reference),
+        "narration": "PaySplit v4 duplicate check",
+        "payment_instruction": {
+            "source_currency": "NGN",
+            "destination_currency": "NGN",
+            "amount": {"applies_to": "destination_currency", "value": 100},
+            "recipient": {"bank": {"account_number": FLW_TEST_ACCOUNT, "code": FLW_TEST_BANK}},
+        },
+    }
+    r = httpx.post(f"{base_url}/direct-transfers", json=body, headers=headers, timeout=30)
+    dup_body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+    error = dup_body.get("error") if isinstance(dup_body.get("error"), dict) else {}
+    message = f"{error.get('type', '')} {error.get('message', '')} {dup_body.get('message', '')}".strip()
+    if not ok:
+        verdict = (False, "can't test: the first transfer wasn't accepted")
+    elif r.status_code in (200, 201):
+        verdict = (False, f"the repeated reference was ACCEPTED (HTTP {r.status_code})")
+    elif is_duplicate_refusal(r.status_code, dup_body):
+        verdict = (True, f"refused as a duplicate: HTTP {r.status_code}, {message!r}")
+    else:
+        verdict = (False, f"refused, but not for a duplicate reference: HTTP {r.status_code}, {message!r}")
+    results.append(report("flutterwave_v4.transfer_duplicate_reference", *verdict))
+
+    # 5. Status by reference through the adapter (lists recent transfers and matches exactly).
+    async def verify() -> str:
+        result = await adapter("success").verify_transfer(ok_reference)
+        return "not found" if result is None else f"found, status={result.provider_status}"
+
+    try:
+        found = anyio.run(verify)
+        results.append(report("flutterwave_v4.verify_by_reference", found.startswith("found"), found))
+    except (ProviderError, TransferNotSent) as exc:
+        results.append(report("flutterwave_v4.verify_by_reference", False, str(exc)))
+
+    # 6. Shapes: field names of the list and of one transfer (no values printed).
+    r = httpx.get(f"{base_url}/transfers", params={"page": 1}, headers={"Authorization": f"Bearer {token}"}, timeout=30)
+    listed = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+    items = listed.get("data") if isinstance(listed.get("data"), list) else []
+    results.append(
+        report(
+            "flutterwave_v4.list_shape",
+            r.status_code == 200,
+            f"HTTP {r.status_code}, top_keys={sorted(listed)}, items={len(items)}, "
+            f"item_keys={sorted(items[0]) if items and isinstance(items[0], dict) else []}",
+        )
+    )
+    if transfer_id:
+        time.sleep(5)
+        r = httpx.get(f"{base_url}/transfers/{transfer_id}", headers={"Authorization": f"Bearer {token}"}, timeout=30)
+        one = (r.json() if r.headers.get("content-type", "").startswith("application/json") else {}).get("data") or {}
+        results.append(
+            report(
+                "flutterwave_v4.get_transfer",
+                r.status_code == 200,
+                f"HTTP {r.status_code}, status={one.get('status')!r}, fee={one.get('fee')!r}, keys={sorted(one)}",
+            )
+        )
+
+    # 7. A failure scenario: refused at once (not sent) or created and later FAILED. Either is fine.
+    _, detail3, _ = anyio.run(send, "failure", f"psck_{stamp}_v4bad")
+    results.append(report("flutterwave_v4.transfer_scenario_failure", True, f"{detail3} (expected a refusal)"))
     return results
 
 
@@ -435,12 +609,15 @@ def run_safely(name: str, checks: Any) -> list[dict[str, Any]]:
 
 
 if __name__ == "__main__":
+    print(".env loaded" if load_env_file() else "no .env file found; using the shell's environment only")
     which = sys.argv[1] if len(sys.argv) > 1 else "all"
     all_results: list[dict[str, Any]] = []
     if which in ("all", "paystack"):
         all_results += run_safely("paystack", paystack_checks)
     if which in ("all", "flutterwave"):
         all_results += run_safely("flutterwave", flutterwave_checks)
+    if which == "flutterwave_v4":
+        all_results += run_safely("flutterwave_v4", flutterwave_v4_checks)
     if which in ("all", "lookup"):
         all_results += run_safely("lookup", lookup_checks)
     if which in ("all", "didit"):

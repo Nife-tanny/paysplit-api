@@ -10,7 +10,13 @@ import ast
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent.parent / "app"
-ADAPTER_MODULES = {"app.providers.didit", "app.providers.paystack", "app.providers.flutterwave", "app.providers.brevo"}
+ADAPTER_MODULES = {
+    "app.providers.didit",
+    "app.providers.paystack",
+    "app.providers.flutterwave",
+    "app.providers.flutterwave_v4",
+    "app.providers.brevo",
+}
 VENDOR_SDKS = {
     "paystack",
     "paystackapi",

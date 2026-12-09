@@ -109,6 +109,13 @@ and then if no webhook arrives. If `FIXIE_URL` is missing, transfers fail with
 6. Live transfer check: follow "Check it on Render" in [`docs/payouts.md`](payouts.md): an admin
    pay-in, then watch the beneficiary payout go `pending` -> `success` within about 2 minutes.
 
+**Payouts through the v4 sandbox instead** (only if v3 transfers stay blocked): add
+`FLUTTERWAVE_V4_CLIENT_ID`, `FLUTTERWAVE_V4_CLIENT_SECRET` (v4 sandbox dashboard > API
+Credentials), `FLUTTERWAVE_V4_SECRET_HASH` (a random value; type the same one in the v4 sandbox's
+webhook settings, with URL `https://<your-service>.onrender.com/webhooks/flutterwave`), then set
+`FLUTTERWAVE_PAYOUT_API=v4`. If the v4 sandbox whitelists IPs, add both Fixie IPs there too.
+`GET /v1/admin/payouts/setup` then shows `"payout_api": "v4"`.
+
 If a payout shows `ip_not_whitelisted`, step 4 is missing an IP. If it shows
 `proxy_or_network_unreachable`, check the Fixie URL (or the monthly limit: Fixie answers `407`
 when it is used up and emails you at 75%).

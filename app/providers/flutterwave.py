@@ -4,6 +4,8 @@ Status:
 - Account-name lookup: real (stage 0), the ACTIVE lookup since stage 4 (Paystack is the fallback).
 - PaymentProvider: list_banks (stage 4); static virtual accounts, pay-in verify, test pay-in
   charges and the webhook (stage 5); transfers and transfer status (stage 7).
+- Payouts can be sent through v3 (this file) or Flutterwave's v4 developer sandbox
+  (flutterwave_v4.py), chosen by FLUTTERWAVE_PAYOUT_API. Everything else always uses v3.
 
 Transfers go through the Fixie proxy, and ONLY transfers (Nife's decision, stage 7):
 Flutterwave accepts transfer calls only from whitelisted IP addresses, and Render's outgoing IPs
@@ -27,6 +29,7 @@ import httpx
 from pydantic import SecretStr
 
 from app.providers.account_lookup import AccountLookupUnavailable, AccountNameResolver, AccountNotFound
+from app.providers.flutterwave_v4 import V4_SIGNATURE_HEADER, FlutterwaveV4Payouts, parse_v4_webhook
 from app.providers.payments import PaymentProvider
 from app.providers.types import (
     Bank,
@@ -86,6 +89,12 @@ _TRANSFER_STATUS = {
 # (developer.flutterwave.com/docs/testing). DU_1 = decide after 1 minute instead of 10.
 TEST_TRANSFER_SUFFIXES = {"success": "_PMCKDU_1", "failure": "_PMCK_ST_FDU_1", "none": ""}
 _MOCK_SUFFIX = re.compile(r"_PMCK(_ST_F)?(DU_\d+)?$")
+
+
+def is_duplicate_reference_message(message: str) -> bool:
+    """True when a v3 transfer refusal says the reference was already used."""
+    lowered = message.lower()
+    return "duplicate" in lowered or "already exist" in lowered
 
 
 def strip_mock_suffix(reference: str) -> str:
@@ -151,8 +160,13 @@ class FlutterwavePaymentProvider(PaymentProvider):
         *,
         transfer_proxy_url: SecretStr | None = None,
         test_transfer_mock: str = "success",
+        v4_payouts: FlutterwaveV4Payouts | None = None,
+        v4_webhook_hash: SecretStr | None = None,
     ) -> None:
         self._secret_key = secret_key
+        # When set (FLUTTERWAVE_PAYOUT_API=v4), transfer() and verify_transfer() go to the v4 sandbox.
+        self._v4 = v4_payouts
+        self._v4_webhook_hash = v4_webhook_hash
         self._webhook_hash = webhook_hash
         self._transport = transport  # tests pass a fake transport; production uses the network
         self._transfer_proxy_url = transfer_proxy_url
@@ -249,6 +263,8 @@ class FlutterwavePaymentProvider(PaymentProvider):
         after a timeout can never pay twice. That refusal (or any other unclear answer) is
         reported as "unknown" (ProviderError) so the caller checks the status first.
         """
+        if self._v4 is not None:
+            return await self._v4.transfer(request, kobo_to_naira(request.amount.amount_minor))
         if request.amount.currency != "NGN":
             raise TransferNotSent("currency_not_supported", "Only NGN transfers are supported")
         payload = {
@@ -276,7 +292,7 @@ class FlutterwavePaymentProvider(PaymentProvider):
             raise TransferNotSent(
                 "ip_not_whitelisted", "Flutterwave refused the call: IP whitelisting (see deploy guide)"
             )
-        if "duplicate" in lowered or "already exist" in lowered:
+        if is_duplicate_reference_message(message):
             raise ProviderError("Flutterwave already has this reference; its status must be checked")
         if 400 <= status < 500 and status != 429:
             # A clear refusal (invalid account, amount too small, balance too low...): nothing was created.
@@ -285,6 +301,8 @@ class FlutterwavePaymentProvider(PaymentProvider):
 
     async def verify_transfer(self, reference: str) -> TransferResult | None:
         """GET /transfers?reference=... (through Fixie). None when Flutterwave has no such transfer."""
+        if self._v4 is not None:
+            return await self._v4.verify_transfer(reference)
         status, body = await self._transfer_call(
             "GET", "/transfers", params={"reference": self._wire_reference(reference)}
         )
@@ -302,8 +320,15 @@ class FlutterwavePaymentProvider(PaymentProvider):
         return self._transfer_result(reference, matches[0])
 
     def transfer_setup(self) -> dict[str, str | bool]:
+        if self._v4 is not None:
+            return {
+                "provider": self.name,
+                **self._v4.setup(),
+                "webhook_secret_configured": self._v4_webhook_hash is not None,
+            }
         return {
             "provider": self.name,
+            "payout_api": "v3",
             "test_mode": self.is_test_mode,
             "secret_key_configured": self._secret_key is not None,
             "transfer_proxy_configured": self._transfer_proxy_url is not None,
@@ -442,6 +467,10 @@ class FlutterwavePaymentProvider(PaymentProvider):
         It is a shared secret, not an HMAC, so the body is NOT trusted for money: the pay-in
         service re-reads every payment from Flutterwave's verify API before crediting anyone.
         """
+        v4_signature = headers.get(V4_SIGNATURE_HEADER)
+        if v4_signature is not None:
+            # Sent by the v4 sandbox account (payouts only). Checked with its own secret hash.
+            return parse_v4_webhook(self._v4_webhook_hash, v4_signature, raw_body)
         if self._webhook_hash is None:
             raise WebhookNotConfigured("FLUTTERWAVE_SECRET_HASH is not configured")
         received = (headers.get(SIGNATURE_HEADER) or "").encode()

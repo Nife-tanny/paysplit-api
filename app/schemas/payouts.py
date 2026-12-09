@@ -174,4 +174,9 @@ class TransferSetupResponse(BaseModel):
     """Non-secret facts about how transfers are sent. Never shows keys or the proxy URL."""
 
     country: str
-    setup: dict[str, str | bool]
+    setup: dict[str, str | bool] = Field(
+        description=(
+            "provider, payout_api (v3 or v4), test_mode / v4_sandbox, transfer_route (fixie_proxy, direct or "
+            "refused_no_proxy), test_transfer_mock, and whether the keys and webhook secret are configured."
+        )
+    )

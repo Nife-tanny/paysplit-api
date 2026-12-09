@@ -13,6 +13,7 @@ from app.providers.brevo import BrevoEmailSender
 from app.providers.didit import DiditVerificationProvider
 from app.providers.email import EmailSender
 from app.providers.flutterwave import FlutterwaveAccountNameResolver, FlutterwavePaymentProvider
+from app.providers.flutterwave_v4 import FlutterwaveV4Payouts
 from app.providers.payments import PaymentProvider
 from app.providers.paystack import PaystackAccountNameResolver, PaystackPaymentProvider
 from app.providers.router import RegionRouter
@@ -35,11 +36,25 @@ def build_paystack() -> PaystackPaymentProvider:
 
 def build_flutterwave() -> FlutterwavePaymentProvider:
     settings = get_settings()
+    v4_payouts = None
+    if settings.flutterwave_payout_api == "v4":
+        # Payouts only, through Flutterwave's v4 developer sandbox (decisions.md, Dec 9).
+        v4_payouts = FlutterwaveV4Payouts(
+            settings.flutterwave_v4_client_id,
+            settings.flutterwave_v4_client_secret,
+            base_url=settings.flutterwave_v4_base_url,
+            token_url=settings.flutterwave_v4_token_url,
+            test_transfer_mock=settings.flutterwave_test_transfer_mock,
+            proxy_url=settings.fixie_url,
+            use_proxy=settings.flutterwave_v4_use_proxy,
+        )
     return FlutterwavePaymentProvider(
         secret_key=settings.flutterwave_secret_key,
         webhook_hash=settings.flutterwave_secret_hash,
         transfer_proxy_url=settings.fixie_url,  # transfers ONLY; None = transfers are refused, never sent direct
         test_transfer_mock=settings.flutterwave_test_transfer_mock,
+        v4_payouts=v4_payouts,
+        v4_webhook_hash=settings.flutterwave_v4_secret_hash,
     )
 
 
