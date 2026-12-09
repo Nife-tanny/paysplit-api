@@ -338,3 +338,7 @@ This log feeds the tool-choice writeup.
 
 ## 2026-12-09 — FR-11 Move to Salary Account: an internal ledger move, built
 - **Decision**: built as `POST /v1/wallets/{id}/move-to-salary` (with a `/preview`): a ledger transaction from the wallet to the user's salary account, fee ₦0.00, KYC required, `Idempotency-Key` required (the ledger reference is built from it, so a retry can't move money twice and the same key with a different amount is `409 reference_conflict`). No provider call is needed, because wallets and the salary account are both PaySplit ledger balances at the same provider (FR-11's "subject to provider support" is satisfied). Overdrawing is impossible (ledger balance check under row locks; tested with two concurrent moves).
+
+## 2026-12-09 — No Paystack webhook route
+- **Decision**: `/webhooks/paystack` was removed (it now answers 404) and the deploy guide no longer asks for a Paystack webhook URL. The Paystack adapter keeps its signature check (still unit-tested) in case it is ever used again.
+- **Why**: Paystack is only the fallback for account-name lookup; nothing it could send is acted on. An unused public endpoint is attack surface with no benefit.

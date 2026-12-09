@@ -54,7 +54,7 @@ _RECORDED_TYPES = (WebhookEventType.KYC_UPDATED, WebhookEventType.IGNORED)
     "/{provider}",
     response_model=WebhookAck,
     responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
-    summary="Receive a signed provider webhook (flutterwave, didit, paystack)",
+    summary="Receive a signed provider webhook (flutterwave, didit)",
 )
 async def receive_webhook(
     provider: str,

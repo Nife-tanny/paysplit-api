@@ -110,17 +110,16 @@ shown only in the dashboard. Render also changed its outbound ranges for all reg
 
 ## Webhook checks left for the morning (need the deployed URL)
 
-1. **Paystack pay-in webhook**: in Paystack (Test mode) set the webhook URL to
-   `https://<render-url>/webhooks/paystack`, then run
-   `python scripts/sandbox_check.py paystack`. The test-card charge should
-   produce a `charge.success` webhook: Render logs should show
-   `"event": "webhook_received", "provider": "paystack", "event_type": "payin.confirmed"`.
+1. **Flutterwave pay-in webhook** (replaces the original Paystack check: Paystack is now only the
+   account-name lookup fallback and has no webhook route): follow the Flutterwave step in section 5 of `docs/deploy-render.md`,
+   then send an admin pay-in. Render logs should show `"provider": "flutterwave"` and the payment
+   should become `confirmed` with `confirmed_by: webhook`.
 2. **Didit KYC webhook**: in the Didit console (sandbox app) add the webhook
    URL `https://<render-url>/webhooks/didit`, copy its secret into Render as
    `DIDIT_WEBHOOK_SECRET`, run `python scripts/sandbox_check.py didit`, open the
    hosted URL it creates and finish the sandbox flow. Render logs should show
    `"provider": "didit", "event_type": "kyc.updated"` with the status.
-3. **Forged webhook is rejected**: `curl -i -X POST https://<render-url>/webhooks/paystack -d '{}'`
+3. **Forged webhook is rejected**: `curl -i -X POST https://<render-url>/webhooks/flutterwave -H 'verif-hash: wrong' -d '{}'`
    must return `401`.
 4. **Payout and Flutterwave webhooks**: the Flutterwave receiver is built in stage 5;
    transfer webhooks are checked once IP whitelisting is on (stage 7).

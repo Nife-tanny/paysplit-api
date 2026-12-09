@@ -58,13 +58,14 @@ The free instance sleeps after 15 idle minutes. A GitHub Actions job pings it ev
 
 ## 5. Register the webhook URLs (for the morning webhook checks)
 
-1. **Paystack** (make sure the dashboard is in **Test mode**): Settings > API Keys & Webhooks >
-   **Test Webhook URL** = `https://<your-url>/webhooks/paystack` > Save.
-2. **Didit** (sandbox application): API & Webhooks > add webhook URL
+Paystack needs **no** webhook: it is only the fallback for account-name lookup, so leave its
+webhook URL empty.
+
+1. **Didit** (sandbox application): API & Webhooks > add webhook URL
    `https://<your-url>/webhooks/didit`. Copy the webhook **secret** it shows.
-3. Render > your service > **Environment** > set `DIDIT_WEBHOOK_SECRET` to that secret >
+2. Render > your service > **Environment** > set `DIDIT_WEBHOOK_SECRET` to that secret >
    **Save, rebuild and deploy**.
-4. **Flutterwave** (stage 5: this is what confirms salary pay-ins). Switch the dashboard to
+3. **Flutterwave** (stage 5: this is what confirms salary pay-ins). Switch the dashboard to
    **Test mode** first, then **Settings** > **Webhooks**:
    - **URL**: `https://<your-url>/webhooks/flutterwave`
    - **Secret hash**: the same random value you put in Render's `FLUTTERWAVE_SECRET_HASH`

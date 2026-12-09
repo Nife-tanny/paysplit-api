@@ -73,7 +73,8 @@ def get_verification_router() -> RegionRouter:
 
 
 # Webhooks arrive per provider (each provider has its own URL), not per country.
-WEBHOOK_PROVIDERS = {"didit": build_didit, "paystack": build_paystack, "flutterwave": build_flutterwave}
+# Paystack is only the fallback for account-name lookup, so it has no webhook route (decisions.md).
+WEBHOOK_PROVIDERS = {"didit": build_didit, "flutterwave": build_flutterwave}
 
 
 def get_webhook_provider(name: str) -> VerificationProvider | PaymentProvider | None:

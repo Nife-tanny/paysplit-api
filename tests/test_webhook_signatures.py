@@ -207,6 +207,12 @@ def test_webhook_endpoint_unknown_provider_is_404(client: TestClient) -> None:
     assert client.post("/webhooks/unknown", content=b"{}").status_code == 404
 
 
+def test_paystack_has_no_webhook_route(client: TestClient) -> None:
+    # Paystack is only the account-name lookup fallback: nothing it could send is acted on.
+    body = paystack_body()
+    assert client.post("/webhooks/paystack", content=body, headers={"x-paystack-signature": "x"}).status_code == 404
+
+
 def test_webhook_endpoint_without_secret_asks_provider_to_retry(client: TestClient) -> None:
     # No DIDIT_WEBHOOK_SECRET in tests: 503 makes Didit retry instead of dropping the event.
     response = client.post("/webhooks/didit", content=b"{}")

@@ -24,9 +24,11 @@ temporary public HTTPS address that forwards to your laptop.
    ```
    ngrok prints a `Forwarding` line like `https://ab12-34-56.ngrok-free.app -> http://localhost:8000`.
 3. Put that URL + the webhook path in the provider's dashboard:
-   - Paystack (Test mode): `https://ab12-34-56.ngrok-free.app/webhooks/paystack`
+   - Flutterwave (Test mode > Settings > Webhooks): `https://ab12-34-56.ngrok-free.app/webhooks/flutterwave`
+     with the same secret hash as `FLUTTERWAVE_SECRET_HASH` in your `.env`
    - Didit (sandbox app): `https://ab12-34-56.ngrok-free.app/webhooks/didit`
-4. Trigger an event (e.g. `python scripts/sandbox_check.py paystack` for a test pay-in).
+4. Trigger an event (e.g. an admin pay-in: `POST /v1/admin/salary-payins`; Flutterwave completes it
+   in about 30 seconds and calls the webhook).
 5. Watch terminal 1 for `webhook_received`. ngrok's inspector at http://127.0.0.1:4040 shows
    every request and lets you **replay** one, which is a handy way to test duplicate webhooks.
 
