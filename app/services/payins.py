@@ -204,6 +204,23 @@ def _payment_id_for(db: Session, result: PayinResult) -> uuid.UUID | None:
     )
 
 
+def replay_if_recorded(db: Session, event: WebhookEvent) -> PayinOutcome | None:
+    """A repeat delivery of an event we already recorded: answer "duplicate" WITHOUT asking the provider.
+
+    Flutterwave re-sends events it thinks failed. Answering those from our own records means a
+    provider outage can't turn an already-processed event into a 503 (and yet another retry).
+    The split is re-run (a no-op if it already ran) in case the first delivery was interrupted.
+    """
+    record = webhook_events.find(db, event.provider, event.dedupe_key)
+    db.rollback()  # end the read transaction
+    if record is None:
+        return None
+    payment_id = record.target_id if record.target_type == "salary_payment" else None
+    outcome = PayinOutcome("duplicate", payment_id)
+    _split_after_credit(db, outcome)
+    return outcome
+
+
 def handle_webhook(db: Session, event: WebhookEvent, result: PayinResult) -> PayinOutcome:
     """A verified provider webhook + the provider's verify answer. Recorded once, then applied."""
     record_id = webhook_events.claim(db, event)

@@ -17,11 +17,19 @@ payload into a normalized WebhookEvent, then:
 After a pay-in is handled, the payout worker runs in the background so the split's transfers go
 out within seconds.
 
-We answer 200 for events we deliberately ignore (unknown session, stale event),
-because a non-2xx answer only makes the provider retry something we will never use.
+Only a WRONG SIGNATURE is rejected (401). Once the signature is valid the event really came from
+the provider, so anything we can't act on is recorded in webhook_events and answered 200:
+- a reference that matches no salary account, admin pay-in or payout -> "unmatched";
+- a transaction id the provider itself says doesn't exist -> "unmatched_unknown_transaction";
+- no transaction id / reference -> "unmatched_no_transaction_id" / "unmatched_no_reference";
+- a body we can't read -> "ignored_malformed";
+- event types we don't use, unknown KYC sessions, stale events -> "ignored_...".
+A non-2xx answer would only make the provider retry something we will never use. 503 is kept for
+"we can't decide YET" (provider outage, missing config), where a retry can succeed.
 The payload itself is never logged: it can contain names and dates of birth.
 """
 
+import hashlib
 from collections.abc import Callable
 from typing import Annotated
 
@@ -35,9 +43,17 @@ from app.core.logging import get_logger
 from app.providers.payments import PaymentProvider
 from app.providers.registry import get_payment_router, get_webhook_lookup
 from app.providers.router import RegionRouter
-from app.providers.types import InvalidWebhookSignature, ProviderError, WebhookEventType, WebhookNotConfigured
+from app.providers.types import (
+    InvalidWebhookSignature,
+    MalformedWebhook,
+    PayinNotFound,
+    ProviderError,
+    WebhookEvent,
+    WebhookEventType,
+    WebhookNotConfigured,
+)
 from app.providers.verification import VerificationProvider
-from app.services import kyc, notifications, payins, payouts
+from app.services import kyc, notifications, payins, payouts, webhook_events
 
 router = APIRouter(prefix="/webhooks", tags=["Webhooks"])
 logger = get_logger(__name__)
@@ -47,7 +63,10 @@ class WebhookAck(BaseModel):
     received: bool
     outcome: str | None = Field(
         default=None,
-        description="What we did: applied, duplicate, unchanged, ignored_stale, ignored_unknown_session...",
+        description=(
+            "What we did: credited, applied, duplicate, unmatched, unmatched_unknown_transaction, "
+            "ignored_malformed, ignored_stale, ignored_unknown_session..."
+        ),
     )
 
 
@@ -84,6 +103,17 @@ async def receive_webhook(
     except WebhookNotConfigured as exc:
         logger.error("webhook_not_configured", provider=provider, reason=str(exc))
         raise HTTPException(status_code=503, detail="Webhook receiver is not configured.") from exc
+    except MalformedWebhook as exc:
+        # Signed by the provider but unreadable: keep a trace (by body hash), never ask for a resend.
+        logger.warning("webhook_malformed", provider=provider, reason=str(exc))
+        unreadable = WebhookEvent(
+            provider=adapter.name,
+            type=WebhookEventType.IGNORED,
+            dedupe_key=f"malformed:{hashlib.sha256(raw_body).hexdigest()[:40]}",
+            occurred_at=None,
+        )
+        outcome = await run_in_threadpool(webhook_events.record_unmatched, db, unreadable, "ignored_malformed")
+        return WebhookAck(received=True, outcome=outcome)
 
     outcome = None
     if event.type is WebhookEventType.PAYIN_CONFIRMED and isinstance(adapter, PaymentProvider):
@@ -121,13 +151,21 @@ async def receive_webhook(
     return WebhookAck(received=True, outcome=outcome)
 
 
-async def _handle_payin(adapter: PaymentProvider, event, db: DbSession) -> str:  # noqa: ANN001
+async def _handle_payin(adapter: PaymentProvider, event: WebhookEvent, db: DbSession) -> str:
     transaction_id = event.data.get("transaction_id")
     if not transaction_id:
-        return "ignored_no_transaction_id"
+        return await run_in_threadpool(webhook_events.record_unmatched, db, event, "unmatched_no_transaction_id")
+    # A repeat delivery is answered from our own records, without calling the provider again.
+    earlier = await run_in_threadpool(payins.replay_if_recorded, db, event)
+    if earlier is not None:
+        return earlier.outcome
     try:
         # Never trust the webhook body for money: ask the provider what really happened.
         result = await adapter.verify_payin(str(transaction_id))
+    except PayinNotFound:
+        # The provider says this transaction doesn't exist: retrying can never change that.
+        logger.warning("payin_unknown_transaction", provider=event.provider)
+        return await run_in_threadpool(webhook_events.record_unmatched, db, event, "unmatched_unknown_transaction")
     except ProviderError as exc:
         logger.warning("payin_verify_failed", provider=event.provider, reason=str(exc))
         raise HTTPException(status_code=503, detail="Could not verify the payment yet; please retry.") from exc
