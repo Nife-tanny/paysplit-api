@@ -6,7 +6,7 @@ from app.models.auth_session import AuthSession
 from app.models.beneficiary import Beneficiary, BeneficiaryCategory, NameStatus, ResolvedAccountName
 from app.models.kyc import KycStatus, KycVerification
 from app.models.ledger import AccountType, LedgerAccount, LedgerEntry, LedgerTransaction, Side, TransactionKind
-from app.models.notification import Notification
+from app.models.notification import Notification, NotificationPreference
 from app.models.one_time_token import OneTimeToken, TokenPurpose
 from app.models.payout import AttemptAction, AttemptOutcome, Payout, PayoutAttempt, PayoutStatus
 from app.models.salary import (
@@ -42,6 +42,7 @@ __all__ = [
     "DestinationType",
     "NameStatus",
     "Notification",
+    "NotificationPreference",
     "RunStatus",
     "RunTrigger",
     "SchedulerRun",

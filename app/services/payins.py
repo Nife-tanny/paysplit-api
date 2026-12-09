@@ -34,7 +34,8 @@ from app.db.base import utcnow
 from app.models.salary import PaymentSource, PaymentStatus, SalaryAccount, SalaryAccountStatus, SalaryPayment
 from app.models.user import User
 from app.providers.types import PayinResult, PayinStatus, WebhookEvent
-from app.services import audit, ledger, limits, splits, webhook_events
+from app.schemas.common import format_kobo
+from app.services import audit, ledger, limits, notifications, splits, webhook_events
 from app.services.audit import SYSTEM_CONTEXT, RequestContext
 
 logger = get_logger(__name__)
@@ -157,7 +158,40 @@ def apply_payin(db: Session, result: PayinResult, *, confirmed_by: str) -> Payin
         target_id=payment.id,
         details={"amount_kobo": amount, "fee_kobo": fee, "source": payment.source, "held": hold},
     )
+    _notify_received(db, payment, hold)
     return PayinOutcome("credited", payment.id)
+
+
+def _notify_received(db: Session, payment: SalaryPayment, hold: str | None) -> None:
+    """FR-24 "salary received". Written in the credit's own transaction (once per payment)."""
+    amount = format_kobo(payment.amount_kobo, payment.currency)
+    lines = [f"{amount} arrived in your PaySplit salary account."]
+    if payment.fee_kobo:
+        lines.append(f"The provider's collection fee was {format_kobo(payment.fee_kobo, payment.currency)}.")
+    if payment.source == PaymentSource.ADMIN_PAYIN.value:
+        lines.append("This is a sandbox test pay-in started by a PaySplit admin, not a real salary.")
+    if hold:
+        why = "your identity isn't verified" if hold == "user_not_verified" else "it is above your pay-in limit"
+        lines.append(
+            f"It is held for review and won't be split automatically, because {why}. "
+            "Nothing is lost: it stays in your salary account."
+        )
+    else:
+        lines.append("Your active split rules run automatically now. You'll get the split result next.")
+    notifications.notify_safely(
+        db,
+        user_id=payment.user_id,
+        kind="salary_received",
+        title=f"Salary received: {amount}",
+        body="\n".join(lines),
+        dedupe_key=f"salary:{payment.id}",
+        data={
+            "salary_payment_id": str(payment.id),
+            "amount_kobo": payment.amount_kobo,
+            "test_payin": payment.source == PaymentSource.ADMIN_PAYIN.value,
+            "held": hold is not None,
+        },
+    )
 
 
 def _payment_id_for(db: Session, result: PayinResult) -> uuid.UUID | None:

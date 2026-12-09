@@ -48,6 +48,7 @@ from app.models.salary import PaymentStatus, SalaryAccount, SalaryAccountStatus,
 from app.models.scheduler import RunStatus, RunTrigger, SchedulerRun
 from app.models.split_rule import AllocationType, RuleStatus, SplitRule
 from app.models.user import User
+from app.providers.email import EmailSender
 from app.providers.types import ProviderError
 from app.schemas.common import format_kobo
 from app.services import ledger, notifications, payins, payouts, split_rules, splits, summaries
@@ -75,6 +76,7 @@ class JobContext:
     now: datetime
     provider_for: ProviderFor
     period_key: str
+    email_sender: EmailSender | None = None  # None = emails wait for a tick that has one
 
 
 JobFn = Callable[[Session, JobContext], Awaitable[dict[str, Any]]]
@@ -439,6 +441,15 @@ async def monthly_summary(db: Session, ctx: JobContext) -> dict[str, Any]:
     return await _in_thread(work)
 
 
+async def notification_emails(db: Session, ctx: JobContext) -> dict[str, Any]:
+    """Stage 11: send the queued notification emails (the outbox). Runs LAST in a tick, so the
+    reminders and summaries written by this same tick go out straight away."""
+    if ctx.email_sender is None:
+        return {"skipped": "no_email_sender"}
+    sender = ctx.email_sender
+    return await _in_thread(lambda: notifications.deliver_pending(db, sender, now=ctx.now))
+
+
 JOBS: tuple[JobSpec, ...] = (
     JobSpec("missed_splits", Cadence.TICK, missed_splits, "Split confirmed salary payments that have no split yet."),
     JobSpec(
@@ -458,6 +469,12 @@ JOBS: tuple[JobSpec, ...] = (
         "Remind users whose salary is expected within the next days.",
     ),
     JobSpec("monthly_summary", Cadence.MONTHLY, monthly_summary, "Last month's split summary for every active user."),
+    JobSpec(
+        "notification_emails",
+        Cadence.TICK,
+        notification_emails,
+        "Send queued notification emails and retry failed ones.",
+    ),
 )
 JOB_NAMES = tuple(spec.name for spec in JOBS)
 
@@ -468,7 +485,13 @@ JOB_NAMES = tuple(spec.name for spec in JOBS)
 
 
 async def run_one(
-    db: Session, spec: JobSpec, *, now: datetime, provider_for: ProviderFor, trigger: RunTrigger
+    db: Session,
+    spec: JobSpec,
+    *,
+    now: datetime,
+    provider_for: ProviderFor,
+    trigger: RunTrigger,
+    email_sender: EmailSender | None = None,
 ) -> JobReport:
     period_key = period_for(spec.cadence, now)
     if spec.cadence == Cadence.TICK and trigger == RunTrigger.ADMIN:
@@ -482,7 +505,8 @@ async def run_one(
     if run is None:
         return JobReport(spec.name, period_key, reason)
     try:
-        result = await spec.run(db, JobContext(now=now, provider_for=provider_for, period_key=period_key))
+        context = JobContext(now=now, provider_for=provider_for, period_key=period_key, email_sender=email_sender)
+        result = await spec.run(db, context)
     except Exception as exc:  # noqa: BLE001 - recorded on the run row and logged; the next tick retries
         await _in_thread(db.rollback)
         logger.exception("scheduler_job_failed", job=spec.name, period_key=period_key)
@@ -500,13 +524,16 @@ async def tick(
     trigger: RunTrigger,
     now: datetime,
     only: list[str] | None = None,
+    email_sender: EmailSender | None = None,
 ) -> list[JobReport]:
     """Run every due job once, in order. One job failing never stops the others."""
     reports = []
     for spec in JOBS:
         if only and spec.name not in only:
             continue
-        reports.append(await run_one(db, spec, now=now, provider_for=provider_for, trigger=trigger))
+        reports.append(
+            await run_one(db, spec, now=now, provider_for=provider_for, trigger=trigger, email_sender=email_sender)
+        )
     logger.info("scheduler_tick", trigger=trigger.value, outcomes={r.job: r.outcome for r in reports})
     return reports
 

@@ -45,13 +45,15 @@ from app.models.split import (
     AllocationStatus,
     ExecutionStatus,
     ExecutionTrigger,
+    SkipReason,
     SplitAllocation,
     SplitExecution,
 )
 from app.models.split_rule import AllocationType, DestinationType
 from app.models.user import User
 from app.models.wallet import Wallet
-from app.services import audit, ledger, limits, payouts, split_rules
+from app.schemas.common import format_kobo
+from app.services import audit, ledger, limits, notifications, payouts, split_rules
 from app.services.audit import SYSTEM_CONTEXT, RequestContext
 from app.services.eligibility import RestrictedAction, blocker_for, ensure_allowed
 from app.services.split_planner import Plan, RuleInput, TransferAllowance, plan
@@ -258,6 +260,94 @@ def _audit_run(db: Session, ctx: RequestContext, execution: SplitExecution, acto
     )
 
 
+_RUN_TITLES: dict[str, str] = {
+    ExecutionStatus.SUCCESSFUL.value: "Your salary was split",
+    ExecutionStatus.PENDING.value: "Your salary was split: transfers on the way",
+    ExecutionStatus.PARTIALLY_COMPLETED.value: "Your split ran partly",
+    ExecutionStatus.FAILED.value: "Your split couldn't run",
+}
+_SKIP_WORDS: dict[str, str] = {
+    SkipReason.INSUFFICIENT_FUNDS.value: "not enough money left",
+    SkipReason.AMOUNT_TOO_SMALL.value: "the percentage rounds down to nothing",
+    SkipReason.TRANSFER_LIMIT.value: "it would go over your transfer limit",
+    SkipReason.DESTINATION_UNAVAILABLE.value: "the wallet or beneficiary is no longer available",
+}
+
+
+def _notify_run(db: Session, execution: SplitExecution, result: Plan) -> None:
+    """FR-24 / Scope: "split executed (full or partial)" and "insufficient funds". Written in the
+    split's own transaction, once per execution. Names are the user's own labels ("Rent", "Mum")."""
+    currency = "NGN"
+    money = lambda kobo: format_kobo(kobo, currency)  # noqa: E731
+    run = "Run Now" if execution.trigger == ExecutionTrigger.RUN_NOW.value else "Automatic split"
+    lines = [f"{run} of {money(result.available_kobo)}:"]
+    if execution.note == NOTE_NOT_ELIGIBLE:
+        lines.append("Your identity verification is no longer approved, so nothing was moved.")
+    elif not result.allocations:
+        lines.append("You have no active split rules, so everything stays in your salary account.")
+    for planned in result.allocations:
+        name = planned.rule.destination_name
+        if planned.status is AllocationStatus.SKIPPED:
+            reason = planned.skip_reason.value if planned.skip_reason else "skipped"
+            words = _SKIP_WORDS.get(reason, reason.replace("_", " "))
+            if planned.skip_reason is SkipReason.INSUFFICIENT_FUNDS:
+                words += f"; needed {money(planned.requested_kobo)}, {money(planned.available_before_kobo)} was left"
+            lines.append(f"- {name}: skipped ({words})")
+        elif planned.rule.destination_type is DestinationType.WALLET:
+            lines.append(f"- {name}: {money(planned.allocated_kobo)} moved to your wallet")
+        else:
+            lines.append(f"- {name}: {money(planned.allocated_kobo)} being sent (you'll get a receipt)")
+    lines.append(f"Left in your salary account: {money(result.remaining_kobo)}.")
+    notifications.notify_safely(
+        db,
+        user_id=execution.user_id,
+        kind="split_executed",
+        title=_RUN_TITLES.get(execution.status, "Your split ran"),
+        body="\n".join(lines),
+        dedupe_key=f"split:{execution.id}",
+        data={
+            "split_execution_id": str(execution.id),
+            "status": execution.status,
+            "trigger": execution.trigger,
+            "to_wallets_kobo": result.to_wallets_kobo,
+            "to_beneficiaries_kobo": result.to_beneficiaries_kobo,
+            "remaining_kobo": result.remaining_kobo,
+        },
+    )
+    short = [a for a in result.allocations if a.skip_reason is SkipReason.INSUFFICIENT_FUNDS]
+    if short:
+        notifications.notify_safely(
+            db,
+            user_id=execution.user_id,
+            kind="insufficient_funds",
+            title=f"Not enough money for {len(short)} rule{'s' if len(short) != 1 else ''}",
+            body="\n".join(
+                [
+                    "A fixed amount is paid in full or skipped, never paid in part. These were skipped:",
+                    *(
+                        f"- {a.rule.destination_name}: needed {money(a.requested_kobo)}, "
+                        f"{money(a.available_before_kobo)} was available"
+                        for a in short
+                    ),
+                    "The money stays in your salary account. You can lower the amount, change the priority, "
+                    "or use Run Now later when there is enough.",
+                ]
+            ),
+            dedupe_key=f"split:{execution.id}:insufficient_funds",
+            data={
+                "split_execution_id": str(execution.id),
+                "skipped": [
+                    {
+                        "split_rule_id": str(a.rule.rule_id),
+                        "requested_kobo": a.requested_kobo,
+                        "available_kobo": a.available_before_kobo,
+                    }
+                    for a in short
+                ],
+            },
+        )
+
+
 # ---------------------------------------------------------------------------
 # Automatic split (FR-18): one per confirmed salary payment
 # ---------------------------------------------------------------------------
@@ -319,6 +409,7 @@ def run_automatic(db: Session, payment_id: uuid.UUID) -> SplitExecution | None:
             note=note,
         )
     _audit_run(db, SYSTEM_CONTEXT, execution, "system")
+    _notify_run(db, execution, result)
     try:
         db.commit()
     except IntegrityError:
@@ -452,6 +543,7 @@ def run_now(
         request_fingerprint=preview_token,
     )
     _audit_run(db, ctx, execution, "user")
+    _notify_run(db, execution, preview.plan)
     db.commit()
     logger.info("split_executed", trigger="run_now", status=execution.status, split_execution_id=str(execution.id))
     return execution, True

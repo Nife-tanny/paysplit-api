@@ -79,8 +79,13 @@ then confirm with the preview token. History: `GET /v1/splits`. Wallet money can
 **Scheduler and notifications**: background jobs (missed splits, pay-in and payout reconciliation, daily ledger
 integrity check, upcoming-split reminders, monthly summary) run on `POST /v1/internal/scheduler/tick`, called every 10
 minutes by an external schedule with the `X-Scheduler-Token` header; admins can run them with
-`POST /v1/admin/scheduler/run` and see runs at `GET /v1/admin/scheduler/runs`. Users read reminders and summaries at
-`GET /v1/notifications` and `GET /v1/me/monthly-summary`.
+`POST /v1/admin/scheduler/run` and see runs at `GET /v1/admin/scheduler/runs`.
+
+**Notifications** (in-app + email): new sign-in, verification result, salary received, split executed (full or partial),
+insufficient funds, transfer retrying / failed, a receipt per successful transfer, upcoming split, monthly summary.
+`GET /v1/notifications` (filter by `kind`, `category`, `unread_only`), mark read. Emails are queued with the event and
+sent right after (retried if the email provider fails). `GET/PATCH /v1/me/notification-preferences` turns optional
+emails off; security and service notices (new sign-in, verification result, failed transfer) are always sent.
 
 **History, statements, dashboard**: `GET /v1/transactions` lists every money movement from the ledger (filters:
 type, status, wallet, beneficiary, dates, search); `GET /v1/transactions/{id}/receipt` (+ `.pdf`) for successful ones;

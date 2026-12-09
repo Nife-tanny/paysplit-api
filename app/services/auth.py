@@ -20,6 +20,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -38,7 +39,7 @@ from app.core.security import (
 )
 from app.models import Admin, AuthSession, OneTimeToken, TokenPurpose, User
 from app.providers.email import EmailMessage
-from app.services import audit, emails
+from app.services import audit, emails, notifications
 from app.services.audit import RequestContext
 
 # At most this many verification or reset emails per account per hour (abuse + cost protection).
@@ -297,7 +298,10 @@ def sign_in(db: Session, ctx: RequestContext, kind: AccountKind, *, email: str, 
     account.failed_login_count = 0
     account.locked_until = None
     account.last_login_at = now
+    new_device = isinstance(account, User) and _is_new_device(db, account.id, ctx)
     pair = _create_session(db, ctx, account, kind)
+    if new_device:
+        _new_login_alert(db, ctx, account, pair.session_id, now)
     audit.record(
         db,
         ctx,
@@ -309,6 +313,57 @@ def sign_in(db: Session, ctx: RequestContext, kind: AccountKind, *, email: str, 
     )
     db.commit()
     return pair
+
+
+NEW_DEVICE_LOOKBACK = timedelta(days=90)
+
+
+def _is_new_device(db: Session, user_id: uuid.UUID, ctx: RequestContext) -> bool:
+    """A sign-in is "new" when no session in the last 90 days came from the same browser/app
+    (user agent) AND the same IP address. The very first sign-in after sign-up is not alerted:
+    there is nothing to compare it with, and the user just created the account.
+    Checking both means a thief using a stolen password from another network is always alerted;
+    the cost is an extra alert when the user's own phone changes network."""
+    since = _now() - NEW_DEVICE_LOOKBACK
+    sessions = db.execute(
+        select(AuthSession.ip_address, AuthSession.user_agent).where(
+            AuthSession.user_id == user_id, AuthSession.created_at >= since
+        )
+    ).all()
+    if not sessions:
+        return False
+    agent = (ctx.user_agent or "")[:255] or None
+    return all(not (ip == ctx.ip_address and ua == agent) for ip, ua in sessions)
+
+
+def _masked_ip(ip: str | None) -> str:
+    if not ip:
+        return "an unknown address"
+    if ":" in ip:  # IPv6: keep the first two groups
+        return ":".join(ip.split(":")[:2]) + ":…"
+    parts = ip.split(".")
+    return ".".join(parts[:2] + ["x", "x"]) if len(parts) == 4 else "an unknown address"
+
+
+def _new_login_alert(db: Session, ctx: RequestContext, user: User, session_id: uuid.UUID, now: datetime) -> None:
+    """Mandatory security notice (Scope: "new-login/security alerts"). Always emailed."""
+    device = (ctx.user_agent or "an unknown device")[:80]
+    when = now.astimezone(ZoneInfo(get_settings().timezone)).strftime("%a %d %b %Y, %H:%M")
+    notifications.notify_safely(
+        db,
+        user_id=user.id,
+        kind="new_login",
+        title="New sign-in to your PaySplit account",
+        body=(
+            f"Your account was signed in to on {when} (Lagos time) from {device}, "
+            f"network address {_masked_ip(ctx.ip_address)}.\n"
+            "If this was you, you don't need to do anything.\n"
+            "If it wasn't you, change your password now: that signs out every other device. "
+            "You can also see and end sessions under GET /v1/auth/sessions."
+        ),
+        dedupe_key=f"new_login:{session_id}",
+        data={"session_id": str(session_id), "signed_in_at": now.isoformat()},
+    )
 
 
 def _create_session(db: Session, ctx: RequestContext, account: Account, kind: AccountKind) -> TokenPair:

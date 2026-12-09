@@ -37,7 +37,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import DbSession
+from app.api.deps import DbSession, Mailer
 from app.core.errors import ErrorResponse
 from app.core.logging import get_logger
 from app.providers.payments import PaymentProvider
@@ -53,7 +53,7 @@ from app.providers.types import (
     WebhookNotConfigured,
 )
 from app.providers.verification import VerificationProvider
-from app.services import kyc, payins, payouts, webhook_events
+from app.services import kyc, notifications, payins, payouts, webhook_events
 
 router = APIRouter(prefix="/webhooks", tags=["Webhooks"])
 logger = get_logger(__name__)
@@ -87,6 +87,7 @@ async def receive_webhook(
     lookup: Annotated[Callable[[str], VerificationProvider | PaymentProvider | None], Depends(get_webhook_lookup)],
     payment_router: Annotated[RegionRouter, Depends(get_payment_router)],
     background: BackgroundTasks,
+    mailer: Mailer,
 ) -> WebhookAck:
     adapter = lookup(provider)
     if adapter is None:
@@ -144,6 +145,9 @@ async def receive_webhook(
         status=event.data.get("status"),
         outcome=outcome,
     )
+    # Any notification this event created (salary received, split result, receipt, verification
+    # result...) is emailed right after we answer. Runs after the payout worker above.
+    background.add_task(notifications.deliver_in_background, mailer)
     return WebhookAck(received=True, outcome=outcome)
 
 
