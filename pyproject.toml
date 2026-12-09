@@ -1,0 +1,23 @@
+[project]
+name = "paysplit-api"
+version = "0.1.0"
+description = "PaySplit API: routes confirmed salary into wallets and beneficiaries."
+requires-python = ">=3.13"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+# E/F: errors, I: import order, B: likely bugs, UP: modern syntax, S: security checks (bandit rules)
+select = ["E", "F", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+# assert is how pytest works; test data may look like passwords.
+"tests/*" = ["S101", "S105", "S106"]
+# The sandbox check uses Paystack's published test card and dummy test data.
+"scripts/*" = ["S105", "S106"]

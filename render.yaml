@@ -1,0 +1,53 @@
+# Render Blueprint: describes the PaySplit web service so Render can create it.
+# Secret values are NOT stored here: `sync: false` makes Render ask for each
+# one in the dashboard when the Blueprint is first applied.
+services:
+  - type: web
+    name: paysplit-api
+    runtime: python
+    plan: free
+    # Frankfurt: same AWS region as the Neon database (eu-central-1), and the
+    # closest Render region to Lagos.
+    region: frankfurt
+    branch: main
+    autoDeploy: true
+    buildCommand: pip install -r requirements.txt
+    # --proxy-headers: Render sits in front of the app as a proxy; this lets the
+    # app see the real client IP (needed for rate limiting from stage 1).
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.1"
+      - key: ENVIRONMENT
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_URL_POOLED
+        sync: false
+      - key: PAYSTACK_SECRET_KEY
+        sync: false
+      - key: PAYSTACK_PUBLIC_KEY
+        sync: false
+      - key: FLUTTERWAVE_SECRET_KEY
+        sync: false
+      - key: FLUTTERWAVE_PUBLIC_KEY
+        sync: false
+      - key: FLUTTERWAVE_ENCRYPTION_KEY
+        sync: false
+      - key: ACCOUNT_LOOKUP_PROVIDER
+        value: paystack
+      - key: DIDIT_API_KEY
+        sync: false
+      - key: DIDIT_WORKFLOW_ID
+        sync: false
+      - key: DIDIT_WEBHOOK_SECRET
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
+      - key: SENTRY_DSN
+        sync: false

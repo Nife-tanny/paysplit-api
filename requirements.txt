@@ -1,0 +1,8 @@
+# Runtime dependencies (pinned so every install, local / CI / Render, is identical).
+fastapi==0.166.0
+uvicorn[standard]==0.56.0
+pydantic==2.14.4
+pydantic-settings==2.16.4
+httpx==0.29.0
+structlog==26.1.0
+sentry-sdk==3.0.2

@@ -1,0 +1,31 @@
+# Keeps the free Render instance awake and reports if the live API is down.
+#
+# Why: a free Render web service sleeps after 15 minutes with no traffic, and
+# the next request then waits about a minute. A sleeping service can miss or
+# delay Paystack/Didit webhooks. Pinging /health every 10 minutes keeps it awake.
+# One always-on free service uses ~744 of Render's 750 free hours per month.
+#
+# Setup: GitHub repo > Settings > Secrets and variables > Actions > Variables tab >
+# New repository variable: PAYSPLIT_BASE_URL = https://<your-service>.onrender.com
+# Scheduled workflows only run from the default branch (main).
+name: Keep alive
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping /health
+        env:
+          BASE_URL: ${{ vars.PAYSPLIT_BASE_URL }}
+        run: |
+          if [ -z "$BASE_URL" ]; then
+            echo "PAYSPLIT_BASE_URL is not set yet; skipping."
+            exit 0
+          fi
+          # Retry for ~2 minutes so a cold start doesn't count as an outage.
+          curl --fail --silent --show-error --retry 6 --retry-delay 20 --retry-all-errors --max-time 60 "$BASE_URL/health"
