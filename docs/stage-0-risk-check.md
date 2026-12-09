@@ -71,16 +71,41 @@ Important differences from Paystack, for the adapter (stage 5/7):
 - Webhook check: Flutterwave sends a `verif-hash` header equal to a secret hash we choose in
   the dashboard (stage 5 adds `FLUTTERWAVE_SECRET_HASH`).
 
+### Account lookup and the demo beneficiary account (re-check Dec 9, ~9:30 AM Lagos)
+
+| Check | Result |
+|---|---|
+| Flutterwave lookup `044/0690000031` (and `...32`) | ❌ ~27 s wait, then `503 An error occurred. Please contact support` (5 attempts across the day) |
+| Flutterwave beneficiary creation for `044/0690000031` | ✅ once at ~4 AM, returned name **"Forrest Green"**; later attempts for other accounts: ❌ 503 |
+| Paystack lookup `044/0690000031` | ⚠️ not tested: `429 Test mode daily limit of 3 live bank resolves exceeded` (quota used by the earlier checks) |
+| Flutterwave transfer to `044/0690000031` | ⚠️ not tested: IP whitelisting not on yet |
+
+Demo beneficiary account: **Access Bank (044) / 0690000031**. Lookup is behind
+`AccountNameResolver` (Paystack active, Flutterwave ready); see `docs/decisions.md`.
+Retest with `python scripts/sandbox_check.py lookup` (uses 1 of Paystack's 3 daily test lookups).
+
 ### Needs Nife: turn on IP whitelisting (for transfers)
-1. Flutterwave dashboard (Test mode) > **Settings** > **Whitelisted IP addresses** (some
-   dashboards put it under Settings > API Keys / Security).
-2. Turn whitelisting on and add:
-   - **Render's outbound IPs**: Render > your service > **Connect** (top right) > **Outbound**
-     tab lists them. Add every address shown. (Available once the service exists.)
-   - **Your laptop's IP**, to run the check yourself: search "what is my IP" and add it.
-3. Then run `python scripts/sandbox_check.py flutterwave` on your laptop (with keys in `.env`).
-   F7 should pass, F8 should be refused as a duplicate.
-   The cloud coding environment's outgoing IP isn't fixed, so I can't whitelist it.
+
+**Render's outbound IPs can't be known before the service exists.** Render doesn't publish
+the Frankfurt list: its docs say the ranges are shared by every service in a region and are
+shown only in the dashboard. Render also changed its outbound ranges for all regions in late
+2025, so older lists online are out of date.
+
+1. **Get Render's IPs** (after you create the service with `docs/deploy-render.md`):
+   Render dashboard > your `paysplit-api` service > **Connect** (button, top right) >
+   **Outbound** tab. Copy every address or range shown.
+2. **Get your laptop's IP**: open https://whatismyipaddress.com (or https://ifconfig.me), or run
+   `curl https://ifconfig.me` in a terminal. Use the IPv4 address. Home and mobile internet in
+   Nigeria often change IP when the router restarts, so if transfers from your laptop
+   suddenly fail with the whitelisting error, check it again.
+3. **Add them in Flutterwave**: dashboard (switch to **Test mode**) > **Settings** >
+   **Whitelisted IP addresses** (some dashboards show it under Settings > API Keys or
+   Security). Turn whitelisting on and add each IP.
+   If Render shows **ranges** (e.g. `x.x.x.0/24`) and Flutterwave only accepts single
+   addresses, tell me: we'll pick the fallback together (e.g. contact Flutterwave support).
+4. **Test from your laptop** (keys in `.env`): `python scripts/sandbox_check.py flutterwave`.
+   F7 (mock success and mock failure) should pass and F8 (duplicate reference) should be refused.
+   The cloud coding environment's outgoing IP isn't fixed, so it can't be whitelisted.
 
 ## Webhook checks left for the morning (need the deployed URL)
 

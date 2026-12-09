@@ -65,6 +65,15 @@ class Settings(BaseSettings):
     paystack_secret_key: SecretStr | None = None
     paystack_public_key: SecretStr | None = None
 
+    # --- Flutterwave (test mode): salary virtual accounts and payouts ---
+    flutterwave_secret_key: SecretStr | None = None
+    flutterwave_public_key: SecretStr | None = None
+    flutterwave_encryption_key: SecretStr | None = None
+
+    # Which provider answers "whose account is this?" for beneficiaries (FR-12).
+    # Paystack for now: Flutterwave's test-mode lookup returns 503 (see docs/decisions.md).
+    account_lookup_provider: Literal["paystack", "flutterwave"] = "paystack"
+
     # --- Didit (KYC sandbox) ---
     didit_api_key: SecretStr | None = None
     didit_workflow_id: str | None = None
