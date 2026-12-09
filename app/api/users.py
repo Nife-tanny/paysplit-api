@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends
 
 from app.api.auth import E401, E403
 from app.api.deps import Ctx, CurrentUser, DbSession
+from app.core.config import get_settings
 from app.core.errors import ErrorResponse
 from app.core.rate_limit import RateLimit
 from app.models.kyc import KycStatus
@@ -26,9 +27,11 @@ from app.schemas.profile import (
     OnboardingResponse,
     OnboardingStep,
     ProfileResponse,
+    SalaryDateRequest,
+    SalaryDateResponse,
     UpdateProfileRequest,
 )
-from app.services import limits, profile
+from app.services import limits, profile, salary_date
 from app.services.eligibility import ACTION_LABELS, ALLOWED_BEFORE_KYC, RestrictedAction, blocker_for
 from app.services.kyc import NEXT_STEPS, STATUS_LABELS
 
@@ -157,3 +160,44 @@ def eligibility(current: CurrentUser) -> EligibilityResponse:
             note="Approval doesn't bypass limits or balance checks. Daily limits reset at midnight Lagos time.",
         ),
     )
+
+
+SALARY_DATE_NOTE = (
+    "An estimate for planning only. PaySplit never splits on this date alone: splits run only after a salary "
+    "payment is confirmed by the provider. If salary hasn't arrived by then, it is still awaited."
+)
+
+
+def _salary_date(user: User) -> SalaryDateResponse:
+    day = user.expected_salary_day
+    next_date = salary_date.next_expected_date(day, salary_date.today_in_lagos()) if day else None
+    return SalaryDateResponse(
+        day_of_month=day,
+        next_expected_salary_date=next_date,
+        next_expected_split_date=next_date,
+        timezone=get_settings().timezone,
+        note=SALARY_DATE_NOTE if day else "Set the day you usually get paid: PUT /v1/me/salary-date.",
+    )
+
+
+@router.get(
+    "/me/salary-date",
+    response_model=SalaryDateResponse,
+    responses=AUTH_ERRORS,
+    summary="My expected salary date (FR-08)",
+    description="The next date the chosen day falls on, in Lagos time (last day of the month if shorter).",
+)
+def get_salary_date(current: CurrentUser) -> SalaryDateResponse:
+    return _salary_date(current.account)
+
+
+@router.put(
+    "/me/salary-date",
+    response_model=SalaryDateResponse,
+    responses=AUTH_ERRORS,
+    summary="Set my expected salary date (FR-08)",
+    description="Day of the month, 1-31. Display only: it never triggers a split. Allowed before KYC.",
+    dependencies=[Depends(RateLimit("salary_date_update", limit=20, window_seconds=60))],
+)
+def set_salary_date(body: SalaryDateRequest, current: CurrentUser, db: DbSession, ctx: Ctx) -> SalaryDateResponse:
+    return _salary_date(salary_date.set_expected_day(db, ctx, current.account, body.day_of_month))

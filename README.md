@@ -8,11 +8,12 @@ ledger, scheduler, payments). There is no UI.
 Built for the Talent Nation backend assessment. Source of truth: PRD v1.2, the Project
 Scope and the Backend role brief.
 
-> **Status: stage 2 (ledger + wallets).** Stage 1 gave PostgreSQL with migrations and full
-> authentication (sign up, email verification, revocable sessions, password reset, rate limiting,
-> append-only audit log, separate admin login). Stage 2 adds a double-entry ledger in kobo that the
-> database itself keeps balanced and append-only, and wallet management. The money flow follows in
-> later stages (see the roadmap below). Guides: [`docs/auth.md`](docs/auth.md), [`docs/ledger.md`](docs/ledger.md).
+> **Status: stage 4 (beneficiaries + split rules).** Done so far: auth and sessions (stage 1), a
+> double-entry ledger in kobo and wallets (stage 2), profile + KYC through Didit with tiered limits
+> (stage 3), and beneficiaries with account-name lookup, split rules and the expected salary date
+> (stage 4). The money flow (salary account, split engine, payouts) follows (see the roadmap below).
+> Guides: [`docs/auth.md`](docs/auth.md), [`docs/ledger.md`](docs/ledger.md), [`docs/kyc.md`](docs/kyc.md),
+> [`docs/split-rules.md`](docs/split-rules.md).
 
 ## Tech stack
 
@@ -104,6 +105,15 @@ Calls the real sandboxes and prints only statuses (never keys). Results and what
   approved, configuration works but every money action answers `403 kyc_required`, enforced on
   the server. Tiered limits (unverified vs verified) are in `app/services/limits.py`.
   Guide: [`docs/kyc.md`](docs/kyc.md).
+- **Beneficiaries**: the account holder's name is looked up before saving (Flutterwave first,
+  Paystack as fallback) and cached so each bank account is looked up once. If no provider can
+  answer, the beneficiary is saved as `unverified` and its rule can't be activated until the
+  name is verified. Account numbers are masked in every response and never logged; changing
+  them is refused while an active rule pays that beneficiary.
+- **Split rules**: one per wallet or beneficiary (database-enforced), fixed kobo or percentage
+  in basis points (2500 = 25%), priority 1-10. Drafts are allowed before KYC; activation needs
+  KYC approval plus an explicit `confirm: true`, and active percentages can't exceed 100%.
+  Guide: [`docs/split-rules.md`](docs/split-rules.md).
 - **Audit log** rows are written in the same transaction as the action, and a database
   trigger forbids changing or deleting them.
 - **Secrets** come only from environment variables, are typed as `SecretStr` so they don't
@@ -114,13 +124,13 @@ Calls the real sandboxes and prints only statuses (never keys). Results and what
 ```
 app/
   main.py              FastAPI app (entry point: uvicorn app.main:app)
-  api/                 HTTP routes (health, webhooks, auth, admin, me/profile, kyc, wallets) + deps.py
+  api/                 HTTP routes (health, webhooks, auth, admin, me/profile/salary date, kyc, wallets, beneficiaries, split rules) + deps.py
   core/                settings, logging, errors, middleware, security (passwords/JWT), rate limiting
   db/                  database engine, sessions, model base class
-  models/              database tables (users, auth, audit log, ledger, wallets, KYC, webhook events)
+  models/              database tables (users, auth, audit log, ledger, wallets, KYC, webhook events, beneficiaries, split rules)
   schemas/             request/response shapes (validation rules live here)
-  services/            business logic (auth, ledger, wallets, profile, kyc, eligibility, limits); no HTTP code
-  providers/           ports (interfaces), normalized types, region router, adapters (Didit, Paystack, Brevo)
+  services/            business logic (auth, ledger, wallets, profile, kyc, eligibility, limits, banks, beneficiaries, split rules); no HTTP code
+  providers/           ports (interfaces), normalized types, region router, adapters (Didit, Flutterwave, Paystack, Brevo)
 migrations/            Alembic database migrations
 scripts/               sandbox_check.py (real sandbox calls), create_admin.py, kyc_simulate.py (sandbox KYC result)
 tests/                 pytest suite
@@ -139,8 +149,8 @@ Testing webhooks on your laptop with ngrok: [`docs/local-webhooks.md`](docs/loca
 0. Foundation, provider interfaces, CI, deploy config, sandbox risk check
 1. Database + auth (sign up, email verification, sessions, password reset, rate limiting, audit log, admin login)
 2. Double-entry ledger (kobo) + wallets
-3. Profile + KYC via Didit + limits ← *this stage*
-4. Beneficiaries (account lookup) + split rules + expected salary date
+3. Profile + KYC via Didit + limits
+4. Beneficiaries (account lookup) + split rules + expected salary date ← *this stage*
 5. Salary collection account + pay-in webhook + admin pay-in
 6. Split engine + Run Now
 7. Payouts with retries, callbacks and reconciliation

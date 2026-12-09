@@ -4,11 +4,11 @@ Before a beneficiary is saved, PaySplit asks a provider "whose account is
 this?" and shows the name to the user to confirm. That stops money going to a
 mistyped account number.
 
-Why lookup has its OWN port instead of living in PaymentProvider: in test
-mode the provider that pays out (Flutterwave) currently fails its lookup with
-a 503, while Paystack's lookup works. A separate port lets us use one provider
-for lookup and another for payouts, and switch back with one setting
-(ACCOUNT_LOOKUP_PROVIDER) when Flutterwave's lookup recovers.
+Why lookup has its OWN port instead of living in PaymentProvider: on Dec 9
+Flutterwave's test-mode lookup was down for hours while Paystack's worked. A
+separate port lets lookup use a different provider from payouts. Since stage 4
+the registry chains them: Flutterwave first, Paystack as the fallback
+(ACCOUNT_LOOKUP_PROVIDER / ACCOUNT_LOOKUP_FALLBACK), see FallbackAccountNameResolver.
 """
 
 from abc import ABC, abstractmethod
@@ -41,3 +41,46 @@ class AccountNameResolver(ABC):
     @abstractmethod
     async def resolve(self, account_number: str, bank_code: str) -> ResolvedAccount:
         """Return the account holder's name, or raise AccountNotFound / AccountLookupUnavailable."""
+
+
+class FallbackAccountNameResolver(AccountNameResolver):
+    """Asks a list of resolvers in order and returns the first name found (stage 4, Nife's design).
+
+    Flutterwave first (the provider that will pay the beneficiary), Paystack second.
+
+    How the answers combine:
+    - any resolver returns a name -> that name wins (the others are not asked);
+    - no name, and at least one resolver said "this account doesn't exist" -> AccountNotFound,
+      so the user fixes the number (FR-12: invalid details block creation);
+    - no name, and every resolver was unavailable -> AccountLookupUnavailable. The service then
+      saves the beneficiary as "name unverified" instead of blocking the user.
+
+    A "not found" from the first resolver does NOT stop the chain: in test mode Flutterwave only
+    knows its own test accounts, so Paystack gets a chance to confirm a real account.
+    """
+
+    def __init__(self, resolvers: list[AccountNameResolver]) -> None:
+        if not resolvers:
+            raise ValueError("At least one resolver is required")
+        self.resolvers = resolvers
+        self.name = "+".join(r.name for r in resolvers)
+
+    async def resolve(self, account_number: str, bank_code: str) -> ResolvedAccount:
+        not_found_by: list[str] = []
+        for resolver in self.resolvers:
+            try:
+                account = await resolver.resolve(account_number, bank_code)
+            except AccountNotFound:
+                not_found_by.append(resolver.name)
+                continue
+            except AccountLookupUnavailable:
+                continue
+            return ResolvedAccount(
+                account_name=account.account_name,
+                account_number=account.account_number,
+                bank_code=account.bank_code,
+                provider=resolver.name,
+            )
+        if not_found_by:
+            raise AccountNotFound(f"Account not found by {', '.join(not_found_by)}")
+        raise AccountLookupUnavailable("No account lookup provider could answer")

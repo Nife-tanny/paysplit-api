@@ -1,11 +1,13 @@
 """Request and response shapes for /v1/me, the profile and eligibility."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.models.kyc import KycStatus
+from app.schemas.auth import StrictModel
 from app.schemas.common import Money
 
 
@@ -81,3 +83,19 @@ class EligibilityResponse(BaseModel):
     allowed_before_verification: list[str]
     restricted_actions: list[ActionEligibility]
     limits: LimitsResponse
+
+
+class SalaryDateRequest(StrictModel):
+    day_of_month: Annotated[
+        StrictInt, Field(ge=1, le=31, description="Day you usually get paid (1-31). 31 = last day in shorter months.")
+    ]
+
+
+class SalaryDateResponse(BaseModel):
+    day_of_month: int | None = Field(description="Null until you set it.")
+    next_expected_salary_date: date | None = Field(description="In Lagos time. An estimate, not a confirmation.")
+    next_expected_split_date: date | None = Field(
+        description="Same day: splits run only once that salary is CONFIRMED by the provider, never on the date alone."
+    )
+    timezone: str
+    note: str

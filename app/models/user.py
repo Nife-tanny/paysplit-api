@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Integer, String
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Integer, SmallInteger, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, Timestamps, UUIDPrimaryKey
@@ -18,6 +18,9 @@ class User(UUIDPrimaryKey, Timestamps, Base):
         # ISO 3166-1 alpha-2 (e.g. "NG") and E.164 phone numbers (e.g. "+2348031234567").
         CheckConstraint("country IS NULL OR country ~ '^[A-Z]{2}$'", name="country_code"),
         CheckConstraint("phone_e164 IS NULL OR phone_e164 ~ '^[+][1-9][0-9]{6,14}$'", name="phone_e164_format"),
+        CheckConstraint(
+            "expected_salary_day IS NULL OR expected_salary_day BETWEEN 1 AND 31", name="expected_salary_day_range"
+        ),
     )
 
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
@@ -47,6 +50,10 @@ class User(UUIDPrimaryKey, Timestamps, Base):
     )
     kyc_status_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     kyc_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    # --- Expected salary date (FR-08), stage 4 ---
+    # Day of the month (1-31) the user expects salary. Display only: it NEVER triggers a split.
+    expected_salary_day: Mapped[int | None] = mapped_column(SmallInteger)
 
     @property
     def is_email_verified(self) -> bool:

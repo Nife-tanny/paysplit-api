@@ -138,7 +138,9 @@ class PaystackAccountNameResolver(AccountNameResolver):
         body = response.json() if response.headers.get("content-type", "").startswith("application/json") else {}
         name = (body.get("data") or {}).get("account_name")
         if response.status_code == 200 and name:
-            return ResolvedAccount(account_name=name, account_number=account_number, bank_code=bank_code)
+            return ResolvedAccount(
+                account_name=name, account_number=account_number, bank_code=bank_code, provider=self.name
+            )
         # 422 = Paystack checked and the account doesn't resolve. 429 (daily test limit) and
         # 5xx mean "couldn't check": never tell the user their account is wrong in that case.
         if response.status_code in (400, 422):

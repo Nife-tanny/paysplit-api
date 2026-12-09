@@ -8,7 +8,7 @@ import sentry_sdk
 from fastapi import FastAPI
 
 from app import __version__
-from app.api import admin_auth, admin_ledger, auth, health, kyc, users, wallets, webhooks
+from app.api import admin_auth, admin_ledger, auth, beneficiaries, health, kyc, split_rules, users, wallets, webhooks
 from app.core.config import get_settings
 from app.core.errors import ErrorResponse, register_error_handlers
 from app.core.logging import configure_logging, get_logger
@@ -38,6 +38,11 @@ reference. Balances are always calculated from the ledger, never stored or edite
 `POST /v1/kyc/sessions` (BVN or NIN + liveness on the provider's page). Until KYC is `approved`,
 configuration is allowed but every action that executes or moves money answers `403 kyc_required`;
 `GET /v1/me/eligibility` explains what is blocked, why, and the limits for your tier.
+
+**Beneficiaries and split rules**: `POST /v1/beneficiaries` looks up the account holder's name
+(Flutterwave, then Paystack; each account looked up once) and saves it, or saves it as
+`unverified` if no provider can answer. Split rules are created as drafts, reviewed with GET and
+activated with `{"confirm": true}` (KYC required). Percentages are basis points (2500 = 25%).
 
 **Rate limits**: sensitive endpoints answer `429` with a `Retry-After` header when called too often.
 """
@@ -72,6 +77,9 @@ def create_app() -> FastAPI:
     app.include_router(users.router)
     app.include_router(kyc.router)
     app.include_router(wallets.router)
+    app.include_router(beneficiaries.banks_router)
+    app.include_router(beneficiaries.router)
+    app.include_router(split_rules.router)
     app.include_router(admin_auth.router)
     app.include_router(admin_ledger.router)
 
