@@ -176,6 +176,7 @@ This log feeds the tool-choice writeup.
 
 ## 2026-12-09 — Money in responses: integer kobo + currency + display string
 - **Decision**: every amount is `{"amount_kobo": 150000, "currency": "NGN", "formatted": "₦1,500.00"}`. Clients compute with `amount_kobo` only; `formatted` is built with integer `divmod`, never floats.
+- **Provider boundary**: Flutterwave's API takes and returns naira amounts, not kobo. Conversion happens only inside the Flutterwave adapter (stage 5/7), with integer checks (a naira amount with more than 2 decimals is rejected, never rounded). The ledger and engine only ever see kobo.
 - **Lists**: `limit` (1–100, default 20) + `offset`, answer `{"data": [...], "pagination": {"limit", "offset", "total"}}`. Offset pagination is simple and fine for small lists; cursor pagination would be the upgrade for long transaction histories (stage 9 can revisit).
 
 ## 2026-12-09 — Admin ledger integrity check
