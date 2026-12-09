@@ -21,7 +21,7 @@ Scope and the Backend role brief.
 | Database | PostgreSQL on Neon, SQLAlchemy 2 + psycopg 3, Alembic migrations |
 | Auth | Argon2id passwords, JWT access tokens (15 min) + rotating refresh tokens, server-side sessions |
 | KYC | Didit sandbox (BVN/NIN lookup + liveness on Didit's hosted page) |
-| Payments | Paystack test mode (provider for payouts and salary accounts is an open decision, see `docs/decisions.md`) |
+| Payments | Flutterwave test mode for salary (virtual) accounts and payouts; Paystack test mode possibly for account-name lookup (see `docs/decisions.md`) |
 | Email | Brevo HTTPS API |
 | Hosting | Render free web service (`render.yaml`) |
 | CI | GitHub Actions: ruff + pytest on every push |

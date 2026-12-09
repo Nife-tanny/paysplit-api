@@ -46,13 +46,22 @@ This log feeds the tool-choice writeup.
 - **Decision**: one error shape `{"error": {code, message, details, request_id}}`; every response carries `X-Request-ID`; logs are JSON and a redaction step hides any field that looks sensitive (password, token, bvn, nin, account_number, ...). Validation errors never echo submitted values back.
 - **Why**: a frontend team can handle every error with one code path; one ID ties a user's error to the exact log lines; PII and secrets never reach logs, even by accident.
 
-## 2026-12-09 — OPEN: payment provider for salary accounts and payouts (needs Nife)
-- **Finding**: Nife's Paystack account is a "starter" (unregistered) business. In **test mode** it returns `Dedicated NUBAN is not available for your business` for dedicated virtual accounts and `You cannot initiate third party payouts as a starter business` for transfers. Bank list, account lookup, transfer recipients and test-card pay-ins do work. Paystack only enables transfers for registered (CAC) businesses (Paystack support article "Why can't I find the Transfers option"), and DVA activation is a support request (reported 1–3 business days).
-- **Options**:
-  1. **Flutterwave test mode** for salary accounts and payouts (recommended). On the Scope's list. Its test mode documents transfers with forced outcomes (reference suffix `_PMCK` = success, `_PMCK_ST_F` = failed, adjustable delay), which is ideal to demo retries and reconciliation. Unknown until Nife signs up: whether test mode needs business verification, whether virtual accounts work on Nife's account, and IP whitelisting for transfers. Nife signs up and adds `FLUTTERWAVE_SECRET_KEY` etc.; we re-run the risk check before building on it.
-  2. **Ask Paystack support** to enable DVA and transfers in test mode. Free to try in parallel, but may not arrive before the deadline.
-  3. **Paystack only, with a documented gap**: salary pay-ins via Paystack test charges (real signed webhooks), payouts recorded but not sent. Breaks the brief's "real integrations" rule for transfers, so not recommended.
-- **Status**: waiting for Nife's choice. Stages 1–2 don't depend on it.
+## 2026-12-09 — Payment provider: Flutterwave (test mode) for salary accounts and payouts
+- **Decision** (Nife, Dec 9, ~3:50 AM Lagos): use **Flutterwave test mode** for both dedicated salary (virtual) accounts and payouts, behind the `PaymentProvider` adapter. Paystack is no longer the payment rail for these.
+- **Why**: Nife's Paystack account is a "starter" (unregistered) business, and Paystack refuses both features **even in test mode**. Paystack only enables transfers for registered (CAC) businesses, and DVA activation is a support request (reported 1–3 business days), too slow for the deadline. Flutterwave is on the Scope's provider list and its test mode allows both.
+- **Exact Paystack responses** (test mode, re-captured Dec 9 2026 ~3:50 AM Lagos):
+  - `POST /dedicated_account` with `preferred_bank: "test-bank"` → **HTTP 403**
+    ```json
+    {"status": false, "message": "Dedicated NUBAN is not available for your business", "meta": {"nextStep": "You can send us an email at support@paystack.com to make a request for the service"}, "type": "api_error", "code": "feature_unavailable"}
+    ```
+  - `GET /dedicated_account/available_providers` → **HTTP 403**, same body as above.
+  - `POST /transfer` (source `balance`, 10000 kobo, to a valid test recipient) → **HTTP 400**
+    ```json
+    {"status": false, "message": "You cannot initiate third party payouts as a starter business", "meta": {"nextStep": "You'll need to upgrade your business to a Registered Business."}, "type": "api_error", "code": "transfer_unavailable"}
+    ```
+- **Flutterwave results so far**: see `docs/stage-0-risk-check.md` ("Flutterwave re-check"). Virtual accounts and pay-ins work; transfers need IP whitelisting turned on in the Flutterwave dashboard; account lookup returned 503 in test mode.
+- **Alternatives considered**: waiting for Paystack support (too slow; still worth emailing); Paystack only with payouts recorded but not sent (breaks the brief's "real integrations" rule).
+- **Still uses Paystack?** Possibly for one thing: account-name lookup (FR-12), which works on Paystack and returned 503 on Flutterwave test mode. Decided in stage 4 after re-testing; the port design allows a different adapter per capability.
 
 ---
 
