@@ -96,6 +96,33 @@ type, status, wallet, beneficiary, dates, search); `GET /v1/transactions/{id}/re
 """
 
 
+# Shown as section headings in /docs, in the order a user meets them (onboarding -> money -> admin).
+OPENAPI_TAGS = [
+    {"name": "Health", "description": "Liveness check (used by Render and the keep-alive schedule)."},
+    {"name": "Auth", "description": "Sign up, verify email, sign in, refresh, sessions, password reset (FR-01)."},
+    {"name": "Me", "description": "Profile, onboarding progress, eligibility and limits, expected salary date."},
+    {"name": "Identity verification (KYC)", "description": "BVN or NIN + liveness on Didit's hosted page (FR-04-06)."},
+    {"name": "Wallets", "description": "Internal savings pots, balances from the ledger (FR-09-11)."},
+    {"name": "Beneficiaries", "description": "External bank accounts with account-name lookup (FR-12-13)."},
+    {"name": "Split rules", "description": "Draft, review, activate, pause; priority 1-10 (FR-14-17)."},
+    {"name": "Salary account", "description": "Flutterwave static virtual account and received salary (FR-07)."},
+    {"name": "Splits", "description": "Automatic splits, Run Now (preview, then confirm), history (FR-18-20)."},
+    {"name": "Payouts", "description": "Bank transfers to beneficiaries, with every attempt (FR-28)."},
+    {"name": "Transactions", "description": "History, receipts and statements from the ledger (FR-22-23)."},
+    {"name": "Dashboard", "description": "Dashboard, balances and data export (FR-21)."},
+    {"name": "Notifications", "description": "In-app notifications, monthly summary, preferences."},
+    {"name": "Webhooks", "description": "Signed provider callbacks (Flutterwave, Didit). Not for API clients."},
+    {"name": "Scheduler", "description": "Machine-to-machine tick (X-Scheduler-Token)."},
+    {"name": "Admin auth", "description": "Separate admin sign-in; admins are created only by a CLI script (FR-29)."},
+    {"name": "Admin views", "description": "Users, salary transactions, platform numbers (FR-30-31, FR-33)."},
+    {"name": "Admin salary pay-ins", "description": "Test-mode pay-ins to verified users (FR-32)."},
+    {"name": "Admin splits", "description": "Every split run with its breakdown (FR-32)."},
+    {"name": "Admin payouts", "description": "Transfers, setup check, reconcile one transfer."},
+    {"name": "Admin scheduler", "description": "Run background jobs now and see their history."},
+    {"name": "Admin ledger", "description": "Ledger integrity check (FR-27)."},
+]
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(settings.log_level)
@@ -114,6 +141,9 @@ def create_app() -> FastAPI:
         title=settings.app_name,
         version=__version__,
         description=API_DESCRIPTION,
+        openapi_tags=OPENAPI_TAGS,
+        # "Try it out" in /docs calls this deployment (Render sets RENDER_EXTERNAL_URL).
+        servers=[{"url": settings.base_url, "description": "This deployment"}],
         # Every endpoint documents the shared error shape.
         responses={422: {"model": ErrorResponse, "description": "Validation error"}},
     )
