@@ -7,11 +7,12 @@ build on top of them.
 Safety rules this script follows:
 - Keys are read from environment variables and are NEVER printed.
 - Only status codes, provider messages and non-sensitive fields are printed.
-- Test-mode keys only: the script refuses to run with a live Paystack key.
+- Test-mode keys only: the script refuses to run with a live Paystack or Flutterwave key.
 
 Run:  python scripts/sandbox_check.py            (all checks)
       python scripts/sandbox_check.py paystack   (only Paystack)
       python scripts/sandbox_check.py didit      (only Didit)
+      python scripts/sandbox_check.py flutterwave  (only Flutterwave)
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from typing import Any
 import httpx
 
 PAYSTACK_BASE = "https://api.paystack.co"
+FLUTTERWAVE_BASE = "https://api.flutterwave.com/v3"
 DIDIT_BASE = "https://verification.didit.me"
 
 # Paystack's documented test details (not real people or accounts).
@@ -219,6 +221,144 @@ def paystack_checks() -> list[dict[str, Any]]:
     return results
 
 
+# Flutterwave's documented test details (Access Bank test accounts; not real people).
+FLW_TEST_BANK = "044"
+FLW_TEST_ACCOUNT = "0690000031"
+
+
+def flutterwave_checks() -> list[dict[str, Any]]:
+    """Payment provider chosen on Dec 9 for salary accounts and payouts.
+
+    Note: Flutterwave amounts are in NAIRA (major units), unlike Paystack's kobo.
+    The adapter will convert at the boundary; the rest of PaySplit stays in kobo.
+    """
+    key = os.environ.get("FLUTTERWAVE_SECRET_KEY", "")
+    if not key.startswith("FLWSECK_TEST"):
+        return [report("flutterwave.key", False, "FLUTTERWAVE_SECRET_KEY missing or not a TEST key; refusing to run")]
+    client = httpx.Client(base_url=FLUTTERWAVE_BASE, headers={"Authorization": f"Bearer {key}"}, timeout=60)
+    results: list[dict[str, Any]] = []
+    stamp = str(int(time.time()))
+
+    def call(method: str, path: str, **kw: Any) -> tuple[int, dict[str, Any]]:
+        r = client.request(method, path, **kw)
+        try:
+            return r.status_code, r.json()
+        except ValueError:
+            return r.status_code, {"message": r.text[:200]}
+
+    code, body = call("GET", "/banks/NG")
+    results.append(report("flutterwave.list_banks", code == 200, f"HTTP {code}, {len(body.get('data') or [])} banks"))
+
+    code, body = call(
+        "POST", "/accounts/resolve", json={"account_number": FLW_TEST_ACCOUNT, "account_bank": FLW_TEST_BANK}
+    )
+    name = (body.get("data") or {}).get("account_name")
+    results.append(
+        report(
+            "flutterwave.resolve_account", code == 200 and bool(name), f"HTTP {code}, message={body.get('message')!r}"
+        )
+    )
+
+    code, body = call("GET", "/balances/NGN")
+    data = body.get("data") or {}
+    results.append(
+        report("flutterwave.balance", code == 200, f"HTTP {code}, available_naira={data.get('available_balance')}")
+    )
+
+    # Static (permanent) virtual account = the user's dedicated salary account (FR-07).
+    # Needs a BVN or NIN: a FAKE test value is used here, never a real one.
+    code, body = call(
+        "POST",
+        "/virtual-account-numbers",
+        json={
+            "email": f"va-check-{stamp}@example.com",
+            "is_permanent": True,
+            "bvn": "12345678901",
+            "tx_ref": f"va_{stamp}_perm",
+            "firstname": "Sandbox",
+            "lastname": "Check",
+            "phonenumber": "08000000000",
+            "narration": "Sandbox Check",
+        },
+    )
+    data = body.get("data") or {}
+    results.append(
+        report(
+            "flutterwave.create_static_virtual_account",
+            code == 200 and bool(data.get("account_number")),
+            f"HTTP {code}, message={body.get('message')!r}, bank={data.get('bank_name')!r}, "
+            f"account={mask(data.get('account_number'))}",
+        )
+    )
+
+    code, body = call(
+        "POST",
+        "/beneficiaries",
+        json={
+            "account_bank": FLW_TEST_BANK,
+            "account_number": FLW_TEST_ACCOUNT,
+            "beneficiary_name": "Sandbox Recipient",
+        },
+    )
+    results.append(
+        report("flutterwave.create_beneficiary", code == 200, f"HTTP {code}, message={body.get('message')!r}")
+    )
+
+    # Transfers. Reference suffixes force test outcomes: _PMCKDU_1 = success after 1 minute,
+    # _PMCK_ST_F = failure. Sending the same reference twice must be refused.
+    ok_reference = f"psck_{stamp}_ok_PMCKDU_1"
+    transfer = {
+        "account_bank": FLW_TEST_BANK,
+        "account_number": FLW_TEST_ACCOUNT,
+        "amount": 100,
+        "currency": "NGN",
+        "debit_currency": "NGN",
+        "narration": "PaySplit sandbox check",
+    }
+    code, body = call("POST", "/transfers", json={**transfer, "reference": ok_reference})
+    results.append(
+        report(
+            "flutterwave.transfer_mock_success",
+            code == 200,
+            f"HTTP {code}, message={body.get('message')!r}, status={(body.get('data') or {}).get('status')!r}",
+        )
+    )
+    code, body = call("POST", "/transfers", json={**transfer, "reference": ok_reference})
+    results.append(
+        report(
+            "flutterwave.transfer_duplicate_reference",
+            # Only a real "duplicate" refusal counts; an IP-whitelisting error proves nothing.
+            code != 200 and "whitelist" not in str(body.get("message", "")).lower(),
+            f"HTTP {code}, message={body.get('message')!r}",
+        )
+    )
+    code, body = call("POST", "/transfers", json={**transfer, "reference": f"psck_{stamp}_bad_PMCK_ST_F"})
+    results.append(
+        report("flutterwave.transfer_mock_failure", code == 200, f"HTTP {code}, message={body.get('message')!r}")
+    )
+
+    # Pay-in: a test-mode bank-transfer charge auto-completes, which fires a real
+    # charge.completed webhook. Used for the admin salary pay-in (FR-32).
+    payin_reference = f"payin_{stamp}"
+    code, body = call(
+        "POST",
+        "/charges",
+        params={"type": "bank_transfer"},
+        json={"tx_ref": payin_reference, "amount": "1500", "email": f"payin-{stamp}@example.com", "currency": "NGN"},
+    )
+    results.append(
+        report("flutterwave.payin_bank_transfer", code == 200, f"HTTP {code}, message={body.get('message')!r}")
+    )
+    if code == 200:
+        time.sleep(20)
+        code, body = call("GET", "/transactions/verify_by_reference", params={"tx_ref": payin_reference})
+        status = (body.get("data") or {}).get("status")
+        results.append(
+            report("flutterwave.payin_verify_after_20s", status == "successful", f"HTTP {code}, status={status!r}")
+        )
+    return results
+
+
 def didit_checks() -> list[dict[str, Any]]:
     key = os.environ.get("DIDIT_API_KEY", "")
     workflow_id = os.environ.get("DIDIT_WORKFLOW_ID", "")
@@ -262,6 +402,8 @@ if __name__ == "__main__":
     all_results: list[dict[str, Any]] = []
     if which in ("all", "paystack"):
         all_results += run_safely("paystack", paystack_checks)
+    if which in ("all", "flutterwave"):
+        all_results += run_safely("flutterwave", flutterwave_checks)
     if which in ("all", "didit"):
         all_results += run_safely("didit", didit_checks)
     failed = [r for r in all_results if not r["ok"]]
