@@ -13,3 +13,5 @@ argon2-cffi==25.1.0
 pyjwt==2.15.1
 email-validator==2.4.0
 phonenumbers==9.0.45
+# PDF statements and receipts (stage 9): pure Python, no system libraries needed on Render.
+fpdf2==2.9.0

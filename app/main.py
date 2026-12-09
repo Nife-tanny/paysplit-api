@@ -14,7 +14,9 @@ from app.api import (
     admin_payins,
     auth,
     beneficiaries,
+    dashboard,
     health,
+    history,
     kyc,
     notifications,
     payouts,
@@ -79,6 +81,11 @@ minutes by an external schedule with the `X-Scheduler-Token` header; admins can 
 `POST /v1/admin/scheduler/run` and see runs at `GET /v1/admin/scheduler/runs`. Users read reminders and summaries at
 `GET /v1/notifications` and `GET /v1/me/monthly-summary`.
 
+**History, statements, dashboard**: `GET /v1/transactions` lists every money movement from the ledger (filters:
+type, status, wallet, beneficiary, dates, search); `GET /v1/transactions/{id}/receipt` (+ `.pdf`) for successful ones;
+`GET /v1/statements?from=&to=&format=json|csv|pdf` with running balance; `GET /v1/dashboard` and `GET /v1/balances`;
+`POST /v1/me/export` downloads all your data (password required).
+
 **Rate limits**: sensitive endpoints answer `429` with a `Retry-After` header when called too often.
 """
 
@@ -128,6 +135,9 @@ def create_app() -> FastAPI:
     app.include_router(notifications.summary_router)
     app.include_router(scheduler.internal_router)
     app.include_router(scheduler.admin_router)
+    app.include_router(dashboard.router)
+    app.include_router(history.router)
+    app.include_router(history.statements_router)
 
     get_logger(__name__).info("app_started", environment=settings.environment, version=__version__)
     return app
