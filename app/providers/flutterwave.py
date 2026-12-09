@@ -3,7 +3,13 @@
 Status:
 - Account-name lookup: real (stage 0), the ACTIVE lookup since stage 4 (Paystack is the fallback).
 - PaymentProvider: list_banks (stage 4); static virtual accounts, pay-in verify, test pay-in
-  charges and the webhook (stage 5). Transfers arrive in stage 7.
+  charges and the webhook (stage 5); transfers and transfer status (stage 7).
+
+Transfers go through the Fixie proxy, and ONLY transfers (Nife's decision, stage 7):
+Flutterwave accepts transfer calls only from whitelisted IP addresses, and Render's outgoing IPs
+aren't fixed. Fixie gives us fixed IPs to whitelist. Its free plan has 500 requests a month, so
+every other call (banks, lookups, virtual accounts, pay-ins) goes direct. If FIXIE_URL is missing,
+transfer calls raise TransferNotSent("proxy_not_configured") and never go direct.
 
 Important: Flutterwave amounts are in NAIRA (major units). PaySplit stores kobo,
 so the payment adapter will convert at this boundary only.
@@ -11,6 +17,7 @@ so the payment adapter will convert at this boundary only.
 
 import hmac
 import json
+import re
 from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -31,8 +38,10 @@ from app.providers.types import (
     PayinStatus,
     ProviderError,
     ResolvedAccount,
+    TransferNotSent,
     TransferRequest,
     TransferResult,
+    TransferStatus,
     VerifiedIdentity,
     WebhookEvent,
     WebhookEventType,
@@ -64,6 +73,36 @@ def kobo_to_naira(amount_kobo: int) -> str:
 
 
 _PAYIN_STATUS = {"successful": PayinStatus.SUCCESS, "failed": PayinStatus.FAILED, "cancelled": PayinStatus.FAILED}
+
+# Flutterwave's transfer statuses -> ours. NEW and PENDING both mean "queued, not final yet".
+_TRANSFER_STATUS = {
+    "NEW": TransferStatus.PENDING,
+    "PENDING": TransferStatus.PENDING,
+    "SUCCESSFUL": TransferStatus.SUCCESS,
+    "FAILED": TransferStatus.FAILED,
+}
+
+# Test mode only: a reference ending in one of these makes Flutterwave fake the outcome
+# (developer.flutterwave.com/docs/testing). DU_1 = decide after 1 minute instead of 10.
+TEST_TRANSFER_SUFFIXES = {"success": "_PMCKDU_1", "failure": "_PMCK_ST_FDU_1", "none": ""}
+_MOCK_SUFFIX = re.compile(r"_PMCK(_ST_F)?(DU_\d+)?$")
+
+
+def strip_mock_suffix(reference: str) -> str:
+    """'psout_ab12_PMCKDU_1' -> 'psout_ab12'. Webhooks carry the reference Flutterwave saw."""
+    return _MOCK_SUFFIX.sub("", reference)
+
+
+def json_with_amount(payload: dict[str, Any], amount_naira: str) -> bytes:
+    """JSON body with `amount` written as an exact decimal number (e.g. 62500.50), never via a float.
+
+    Python's json module can only write numbers from int/float, and a float could round. The
+    amount string comes from kobo_to_naira (digits, a dot, two digits), which is valid JSON as is.
+    """
+    if not payload or not re.fullmatch(r"\d+\.\d{2}", amount_naira):
+        raise ValueError("needs a non-empty payload and an amount like 123.45")
+    body = json.dumps(payload)  # '{"a": 1, ...}'
+    return (body[:-1] + f', "amount": {amount_naira}' + "}").encode()  # drop the last '}', add amount, close
 
 
 class FlutterwaveAccountNameResolver(AccountNameResolver):
@@ -100,7 +139,7 @@ class FlutterwaveAccountNameResolver(AccountNameResolver):
 
 
 class FlutterwavePaymentProvider(PaymentProvider):
-    """Flutterwave behind the PaymentProvider port. Methods not built yet say which stage builds them."""
+    """Flutterwave behind the PaymentProvider port."""
 
     name = "flutterwave"
 
@@ -109,10 +148,15 @@ class FlutterwavePaymentProvider(PaymentProvider):
         secret_key: SecretStr | None,
         webhook_hash: SecretStr | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        *,
+        transfer_proxy_url: SecretStr | None = None,
+        test_transfer_mock: str = "success",
     ) -> None:
         self._secret_key = secret_key
         self._webhook_hash = webhook_hash
-        self._transport = transport
+        self._transport = transport  # tests pass a fake transport; production uses the network
+        self._transfer_proxy_url = transfer_proxy_url
+        self._test_transfer_mock = test_transfer_mock if test_transfer_mock in TEST_TRANSFER_SUFFIXES else "none"
 
     @property
     def is_test_mode(self) -> bool:
@@ -123,6 +167,150 @@ class FlutterwavePaymentProvider(PaymentProvider):
             raise ProviderError("Flutterwave secret key is not configured")
         headers = {"Authorization": f"Bearer {self._secret_key.get_secret_value()}"}
         return httpx.AsyncClient(base_url=FLUTTERWAVE_BASE_URL, headers=headers, timeout=30, transport=self._transport)
+
+    def transfer_client_options(self) -> dict[str, Any]:
+        """How the transfer-only HTTP client is built: through the Fixie proxy, never direct.
+
+        - proxy: FIXIE_URL. httpx sends a CONNECT to Fixie, which opens a tunnel to
+          api.flutterwave.com from Fixie's fixed IPs. TLS still runs end to end, so Fixie can't
+          read the request (or our secret key).
+        - trust_env=False: ignore HTTP(S)_PROXY variables of the machine, so the route is exactly
+          the one chosen here.
+        Raises TransferNotSent("proxy_not_configured") when FIXIE_URL is missing.
+        """
+        if self._secret_key is None:
+            raise TransferNotSent("provider_not_configured", "Flutterwave secret key is not configured")
+        if self._transfer_proxy_url is None:
+            raise TransferNotSent(
+                "proxy_not_configured",
+                "FIXIE_URL is not set. Flutterwave transfers must go through the static-IP proxy, "
+                "so the transfer was not sent (it never falls back to a direct call).",
+            )
+        options: dict[str, Any] = {
+            "base_url": FLUTTERWAVE_BASE_URL,
+            "headers": {"Authorization": f"Bearer {self._secret_key.get_secret_value()}"},
+            "timeout": 30,
+            "trust_env": False,
+        }
+        if self._transport is not None:
+            options["transport"] = self._transport  # tests: the fake transport stands in for proxy + network
+        else:
+            options["proxy"] = self._transfer_proxy_url.get_secret_value()
+        return options
+
+    async def _transfer_call(self, method: str, path: str, **kwargs: Any) -> tuple[int, dict[str, Any]]:
+        """A transfer API call through the proxy.
+
+        Error messages never include the proxy URL (it holds a password): `from None` drops the
+        original httpx exception, and only its class name is kept.
+        """
+        options = self.transfer_client_options()
+        try:
+            async with httpx.AsyncClient(**options) as client:
+                response = await client.request(method, path, **kwargs)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError) as exc:
+            # The connection (to Fixie, or through it) never opened: Flutterwave got nothing.
+            raise TransferNotSent(
+                "proxy_or_network_unreachable", f"Could not reach Flutterwave through the proxy ({type(exc).__name__})"
+            ) from None
+        except httpx.HTTPError as exc:
+            # Sent, but no usable answer (e.g. a read timeout): the transfer may or may not exist.
+            raise ProviderError(f"No answer from Flutterwave for a transfer call ({type(exc).__name__})") from None
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        return response.status_code, body if isinstance(body, dict) else {}
+
+    def _wire_reference(self, reference: str) -> str:
+        """The reference Flutterwave sees: ours, plus a mock suffix in test mode only."""
+        if not self.is_test_mode:
+            return reference
+        return reference + TEST_TRANSFER_SUFFIXES[self._test_transfer_mock]
+
+    def _transfer_result(self, reference: str, data: dict[str, Any]) -> TransferResult:
+        provider_status = str(data.get("status") or "").upper()
+        fee = data.get("fee")
+        message = str(data.get("complete_message") or "").strip()
+        status = _TRANSFER_STATUS.get(provider_status, TransferStatus.PENDING)
+        return TransferResult(
+            reference=reference,
+            status=status,
+            provider_status=provider_status or "UNKNOWN",
+            provider_transfer_id=str(data["id"]) if data.get("id") is not None else None,
+            fee_kobo=naira_to_kobo(fee) if fee not in (None, "") else None,
+            failure_reason=(message[:200] or None) if status is TransferStatus.FAILED else None,
+        )
+
+    async def transfer(self, request: TransferRequest) -> TransferResult:
+        """POST /transfers (through Fixie). Flutterwave takes bank code + account number directly.
+
+        Flutterwave refuses a reference it has already seen, so a resend with the same reference
+        after a timeout can never pay twice. That refusal (or any other unclear answer) is
+        reported as "unknown" (ProviderError) so the caller checks the status first.
+        """
+        if request.amount.currency != "NGN":
+            raise TransferNotSent("currency_not_supported", "Only NGN transfers are supported")
+        payload = {
+            "account_bank": request.bank_code,
+            "account_number": request.account_number,
+            "narration": request.narration[:100],
+            "currency": "NGN",
+            "debit_currency": "NGN",
+            "reference": self._wire_reference(request.reference),
+            "beneficiary_name": request.account_name,
+        }
+        status, body = await self._transfer_call(
+            "POST",
+            "/transfers",
+            content=json_with_amount(payload, kobo_to_naira(request.amount.amount_minor)),
+            headers={"content-type": "application/json"},
+        )
+        data = body.get("data") or {}
+        message = str(body.get("message") or "")
+        if status == 200 and body.get("status") == "success" and data:
+            return self._transfer_result(request.reference, data)
+        lowered = message.lower()
+        if "whitelist" in lowered:
+            # Refused at the door: the calling IP (Fixie's) isn't whitelisted in the dashboard yet.
+            raise TransferNotSent(
+                "ip_not_whitelisted", "Flutterwave refused the call: IP whitelisting (see deploy guide)"
+            )
+        if "duplicate" in lowered or "already exist" in lowered:
+            raise ProviderError("Flutterwave already has this reference; its status must be checked")
+        if 400 <= status < 500 and status != 429:
+            # A clear refusal (invalid account, amount too small, balance too low...): nothing was created.
+            raise TransferNotSent("rejected_by_provider", f"Flutterwave refused the transfer: {message[:150]}")
+        raise ProviderError(f"Flutterwave transfer call failed (HTTP {status})")
+
+    async def verify_transfer(self, reference: str) -> TransferResult | None:
+        """GET /transfers?reference=... (through Fixie). None when Flutterwave has no such transfer."""
+        status, body = await self._transfer_call(
+            "GET", "/transfers", params={"reference": self._wire_reference(reference)}
+        )
+        if status != 200 or body.get("status") != "success":
+            if "whitelist" in str(body.get("message") or "").lower():
+                raise TransferNotSent("ip_not_whitelisted", "Flutterwave refused the call: IP whitelisting")
+            raise ProviderError(f"Flutterwave transfer status check failed (HTTP {status})")
+        items = body.get("data") or []
+        if isinstance(items, dict):
+            items = [items]
+        wire = self._wire_reference(reference)
+        matches = [item for item in items if isinstance(item, dict) and item.get("reference") == wire]
+        if not matches:
+            return None
+        return self._transfer_result(reference, matches[0])
+
+    def transfer_setup(self) -> dict[str, str | bool]:
+        return {
+            "provider": self.name,
+            "test_mode": self.is_test_mode,
+            "secret_key_configured": self._secret_key is not None,
+            "transfer_proxy_configured": self._transfer_proxy_url is not None,
+            "transfer_route": "fixie_proxy" if self._transfer_proxy_url is not None else "refused_no_proxy",
+            "test_transfer_mock": self._test_transfer_mock if self.is_test_mode else "off_live_key",
+            "webhook_secret_configured": self._webhook_hash is not None,
+        }
 
     async def list_banks(self) -> list[Bank]:
         """Nigerian banks Flutterwave can pay (GET /banks/NG). The list has duplicates; keep the first per code."""
@@ -267,10 +455,13 @@ class FlutterwavePaymentProvider(PaymentProvider):
         event = str(payload.get("event") or payload.get("event.type") or "")
         data = payload.get("data") or {}
         # Ids and statuses only: the payload also holds customer names, emails and account numbers.
+        reference = data.get("tx_ref") or data.get("reference")
+        if event == "transfer.completed" and isinstance(reference, str):
+            reference = strip_mock_suffix(reference)  # back to OUR reference
         safe = {
             "event": event,
             "transaction_id": str(data.get("id")) if data.get("id") is not None else None,
-            "reference": data.get("tx_ref") or data.get("reference"),
+            "reference": reference,
             "status": str(data.get("status") or "").lower() or None,
         }
         if event == "charge.completed":
@@ -286,17 +477,6 @@ class FlutterwavePaymentProvider(PaymentProvider):
             occurred_at=_parse_time(data.get("created_at")),
             data=safe,
         )
-
-    async def create_recipient(self, account_name: str, account_number: str, bank_code: str) -> str:
-        # Flutterwave transfers take the bank code + account number directly, so no recipient
-        # object is needed before paying (stage 7 decides whether to use saved beneficiaries).
-        raise NotImplementedError("Built in stage 7")
-
-    async def transfer(self, request: TransferRequest) -> TransferResult:
-        raise NotImplementedError("Built in stage 7")
-
-    async def verify_transfer(self, reference: str) -> TransferResult:
-        raise NotImplementedError("Built in stage 7")
 
 
 def _parse_time(value: Any) -> datetime | None:

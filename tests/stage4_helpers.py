@@ -2,7 +2,9 @@
 
 - FakeResolver answers account lookups from a dict and counts provider calls, so
   tests can prove "each account is looked up once" (the cache) and simulate outages.
-- FakePayments serves the bank list (or fails like an outage).
+- FakePayments serves the bank list (or fails like an outage), salary accounts and pay-ins
+  (stage 5), and transfers (stage 7): it keeps its own "provider side" record of transfers by
+  reference, refuses a duplicate reference like Flutterwave does, and can fake timeouts.
 """
 
 import threading
@@ -33,6 +35,10 @@ from app.providers.types import (
     PayinStatus,
     ProviderError,
     ResolvedAccount,
+    TransferNotSent,
+    TransferRequest,
+    TransferResult,
+    TransferStatus,
     VerifiedIdentity,
     WebhookEvent,
 )
@@ -88,6 +94,66 @@ class FakePayments(PaymentProvider):
         self.fee_kobo = 2101  # Flutterwave test mode charged ₦21.01 on a ₦1,500.50 pay-in
         self._next_id = 9_000_000
         self._lock = threading.Lock()
+        # --- Transfers (stage 7) ---
+        # What a new transfer does: "pending" (queued, like Flutterwave), "success", "failed",
+        # "not_sent" (proxy missing: nothing reaches the provider), "timeout_created" (the provider
+        # created it but we got no answer), "timeout_lost" (no answer and nothing was created).
+        self.transfer_mode = "pending"
+        self.not_sent_code = "proxy_not_configured"
+        self.transfer_fee_kobo = 1075  # ₦10.75, Flutterwave's NGN transfer fee band
+        self.transfers: dict[str, TransferResult] = {}  # the provider's own record, by reference
+        self.transfer_calls: list[TransferRequest] = []
+        self.verify_transfer_calls: list[str] = []
+        self.verify_transfer_fail = False
+
+    # --- Transfers ---------------------------------------------------------------------------
+
+    def set_transfer(self, reference: str, status: TransferStatus, reason: str | None = None) -> None:
+        """The provider decides a transfer (what Flutterwave does ~1 minute later in test mode)."""
+        with self._lock:
+            old = self.transfers[reference]
+            self.transfers[reference] = TransferResult(
+                reference=reference,
+                status=status,
+                provider_status={"success": "SUCCESSFUL", "failed": "FAILED", "pending": "PENDING"}[status.value],
+                provider_transfer_id=old.provider_transfer_id,
+                fee_kobo=self.transfer_fee_kobo,
+                failure_reason=reason,
+            )
+
+    async def transfer(self, request: TransferRequest) -> TransferResult:
+        with self._lock:
+            self.transfer_calls.append(request)
+            mode = self.transfer_mode
+            if mode == "not_sent":
+                raise TransferNotSent(self.not_sent_code, "fake: nothing was sent")
+            if request.reference in self.transfers:
+                raise ProviderError("Flutterwave already has this reference; its status must be checked")
+            if mode == "timeout_lost":
+                raise ProviderError("fake timeout, nothing created")
+            self._next_id += 1
+            status = {"success": TransferStatus.SUCCESS, "failed": TransferStatus.FAILED}.get(
+                mode, TransferStatus.PENDING
+            )
+            result = TransferResult(
+                reference=request.reference,
+                status=status,
+                provider_status={"success": "SUCCESSFUL", "failed": "FAILED"}.get(mode, "NEW"),
+                provider_transfer_id=str(self._next_id),
+                fee_kobo=self.transfer_fee_kobo,
+                failure_reason="DISBURSE FAILED: fake" if status is TransferStatus.FAILED else None,
+            )
+            self.transfers[request.reference] = result
+        if mode == "timeout_created":
+            raise ProviderError("fake timeout after the transfer was created")
+        return result
+
+    async def verify_transfer(self, reference: str) -> TransferResult | None:
+        with self._lock:
+            self.verify_transfer_calls.append(reference)
+        if self.verify_transfer_fail:
+            raise ProviderError("fake outage")
+        return self.transfers.get(reference)
 
     @property
     def is_test_mode(self) -> bool:
@@ -150,15 +216,6 @@ class FakePayments(PaymentProvider):
             raise ProviderError("fake outage")
         self.add_payin(reference, amount.amount_minor, self.charge_status)
         return f"MockFLWRef-{reference}"
-
-    async def create_recipient(self, *args: object):  # noqa: ANN201
-        raise NotImplementedError
-
-    async def transfer(self, *args: object):  # noqa: ANN201
-        raise NotImplementedError
-
-    async def verify_transfer(self, *args: object):  # noqa: ANN201
-        raise NotImplementedError
 
     def handle_webhook(self, headers: Mapping[str, str], raw_body: bytes) -> WebhookEvent:
         # The REAL Flutterwave signature check and parsing; only the network calls are faked.

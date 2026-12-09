@@ -51,6 +51,12 @@ services:
         sync: false
       - key: SANDBOX_TEST_NIN
         sync: false
+      # Fixie static-IP proxy for Flutterwave transfer calls ONLY (stage 7). Holds a password.
+      - key: FIXIE_URL
+        sync: false
+      # Test keys only: success | failure | none (what Flutterwave's mock does with a test transfer).
+      - key: FLUTTERWAVE_TEST_TRANSFER_MOCK
+        value: success
       - key: ACCOUNT_LOOKUP_PROVIDER
         value: flutterwave
       - key: ACCOUNT_LOOKUP_FALLBACK

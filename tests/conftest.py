@@ -54,6 +54,8 @@ from app.providers.email import InMemoryEmailSender  # noqa: E402
 from app.providers.registry import get_email_sender  # noqa: E402
 
 TABLES = [
+    "payout_attempts",
+    "payouts",
     "split_allocations",
     "split_executions",
     "split_rules",

@@ -7,6 +7,7 @@ from app.models.beneficiary import Beneficiary, BeneficiaryCategory, NameStatus,
 from app.models.kyc import KycStatus, KycVerification
 from app.models.ledger import AccountType, LedgerAccount, LedgerEntry, LedgerTransaction, Side, TransactionKind
 from app.models.one_time_token import OneTimeToken, TokenPurpose
+from app.models.payout import AttemptAction, AttemptOutcome, Payout, PayoutAttempt, PayoutStatus
 from app.models.salary import (
     IdentitySource,
     PaymentSource,
@@ -41,6 +42,11 @@ __all__ = [
     "IdentitySource",
     "PaymentSource",
     "PaymentStatus",
+    "AttemptAction",
+    "AttemptOutcome",
+    "Payout",
+    "PayoutAttempt",
+    "PayoutStatus",
     "ResolvedAccountName",
     "SalaryAccount",
     "SalaryAccountStatus",

@@ -28,6 +28,8 @@ GitHub > Pull requests > "Stage 0" > **Merge**. Render deploys from `main`.
 | `FLUTTERWAVE_PUBLIC_KEY` | Same page, Public Key (`FLWPUBK_TEST-...`) |
 | `FLUTTERWAVE_ENCRYPTION_KEY` | Same page, Encryption Key |
 | `FLUTTERWAVE_SECRET_HASH` | A random value YOU make up (stage 5). Generate one with `python -c "import secrets; print(secrets.token_urlsafe(32))"`, put the same value in Flutterwave at step 5 |
+| `FIXIE_URL` | Stage 7, needed for beneficiary transfers. Fixie dashboard > your proxy > **Proxy URL** (`http://fixie:...@....usefixie.com:80`). Contains a password: paste it only here. See "Payout proxy" below |
+| `FLUTTERWAVE_TEST_TRANSFER_MOCK` | Preset to `success` by `render.yaml`. Set `failure` to demo failed transfers + retries; `none` leaves test transfers pending |
 | `SANDBOX_TEST_NIN` | Sandbox only, optional (stage 5): `12345678901`. Lets Didit-simulated users get a salary account (see docs/decisions.md). Leave empty for a live setup |
 | `DIDIT_API_KEY` | Didit Business Console > your **sandbox** application > API & Webhooks |
 | `DIDIT_WORKFLOW_ID` | Didit Business Console > Workflows > your published KYC workflow > its ID |
@@ -82,11 +84,34 @@ webhook URL empty.
 
 Then run the checks listed in `docs/stage-0-risk-check.md` ("Webhook checks left for the morning").
 
-## Whitelist Render's IPs in Flutterwave (needed for payouts)
+## Payout proxy: Fixie + Flutterwave IP whitelisting (stage 7, needed for transfers)
 
-Render > your service > **Connect** (top right) > **Outbound** tab shows the IPs this service
-uses for outgoing calls. Add every one to Flutterwave's whitelist: full steps in
-`docs/stage-0-risk-check.md` ("Needs Nife: turn on IP whitelisting").
+Flutterwave only accepts **transfer** calls from IP addresses you whitelist, and Render's free
+plan has no fixed outgoing IP (only shared /24 ranges). So PaySplit sends **only** Flutterwave
+transfer-create and transfer-status calls through Fixie, a proxy with two fixed IPs. Everything
+else (banks, name lookups, virtual accounts, pay-ins) goes direct. Fixie's free plan allows
+**500 requests a month**: each payout normally uses 2 (send + confirm), plus a status check now
+and then if no webhook arrives. If `FIXIE_URL` is missing, transfers fail with
+`proxy_not_configured` (visible on the payout) and are never sent direct.
+
+1. Sign up at https://usefixie.com (free plan; confirm it asks for no card). Create a proxy.
+2. On the Fixie dashboard, copy:
+   - the **Proxy URL** (`http://fixie:<password>@<name>.usefixie.com:80`), and
+   - the two **outbound IP addresses**.
+3. Render > your service > **Environment** > add `FIXIE_URL` = the Proxy URL > **Save, rebuild
+   and deploy**. (If the service already exists, `render.yaml` won't prompt for new variables:
+   add them here by hand. Also add `FLUTTERWAVE_TEST_TRANSFER_MOCK` = `success`.)
+4. Flutterwave dashboard (Test mode) > **Settings** > **Whitelisted IP addresses** (some
+   dashboards put it under API Keys or Security): turn whitelisting on and add **both** Fixie IPs.
+   You can remove the Render IPs if you added them earlier; they are no longer used.
+5. Check: log in as admin and call `GET /v1/admin/payouts/setup`. Expect
+   `"transfer_proxy_configured": true` and `"transfer_route": "fixie_proxy"`. It never shows the URL.
+6. Live transfer check: follow "Check it on Render" in [`docs/payouts.md`](payouts.md): an admin
+   pay-in, then watch the beneficiary payout go `pending` -> `success` within about 2 minutes.
+
+If a payout shows `ip_not_whitelisted`, step 4 is missing an IP. If it shows
+`proxy_or_network_unreachable`, check the Fixie URL (or the monthly limit: Fixie answers `407`
+when it is used up and emails you at 75%).
 
 ## Good to know
 

@@ -10,7 +10,12 @@ payload into a normalized WebhookEvent, then:
 - Pay-in events (stage 5): the payment is re-read from the provider's verify API (the
   webhook body is never trusted for amounts), then credited exactly once. If the provider
   can't be reached we answer 503, so the provider retries later.
-- Transfer events: stage 7.
+- Transfer events (stage 7): a hint only. The payout is looked up by our reference, the status is
+  re-read from the provider (through the transfer proxy), then applied; final statuses never move
+  back. Duplicates are answered "duplicate" without calling the provider. 503 if the provider
+  can't be asked, so it sends the event again.
+After a pay-in is handled, the payout worker runs in the background so the split's transfers go
+out within seconds.
 
 We answer 200 for events we deliberately ignore (unknown session, stale event),
 because a non-2xx answer only makes the provider retry something we will never use.
@@ -20,7 +25,7 @@ The payload itself is never logged: it can contain names and dates of birth.
 from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -32,7 +37,7 @@ from app.providers.registry import get_payment_router, get_webhook_lookup
 from app.providers.router import RegionRouter
 from app.providers.types import InvalidWebhookSignature, ProviderError, WebhookEventType, WebhookNotConfigured
 from app.providers.verification import VerificationProvider
-from app.services import kyc, payins
+from app.services import kyc, payins, payouts
 
 router = APIRouter(prefix="/webhooks", tags=["Webhooks"])
 logger = get_logger(__name__)
@@ -62,6 +67,7 @@ async def receive_webhook(
     db: DbSession,
     lookup: Annotated[Callable[[str], VerificationProvider | PaymentProvider | None], Depends(get_webhook_lookup)],
     payment_router: Annotated[RegionRouter, Depends(get_payment_router)],
+    background: BackgroundTasks,
 ) -> WebhookAck:
     adapter = lookup(provider)
     if adapter is None:
@@ -83,8 +89,20 @@ async def receive_webhook(
         # Only the provider that holds our salary accounts can credit salary (not Paystack's probe).
         if adapter.name in payment_router.payment_provider_names:
             outcome = await _handle_payin(adapter, event, db)
+            # A credited salary may have produced beneficiary payouts: send them now, after we answer.
+            background.add_task(payouts.process_due_in_background, payment_router.payments_for)
         else:
             outcome = "ignored_not_payin_provider"
+    elif event.type is WebhookEventType.TRANSFER_UPDATED and isinstance(adapter, PaymentProvider):
+        if adapter.name in payment_router.payment_provider_names:
+            try:
+                outcome = await payouts.handle_transfer_webhook(db, adapter, event)
+            except payouts.TransferCheckUnavailable as exc:
+                raise HTTPException(
+                    status_code=503, detail="Could not confirm the transfer yet; please retry."
+                ) from exc
+        else:
+            outcome = "ignored_not_payout_provider"
     elif event.type in _RECORDED_TYPES:
         result = await run_in_threadpool(kyc.handle_webhook_event, db, event)
         outcome = result.outcome

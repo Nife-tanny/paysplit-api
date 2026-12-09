@@ -11,7 +11,7 @@ body) returns the first pay-in instead of paying twice.
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response, status
 from starlette.concurrency import run_in_threadpool
 
 from app.api.auth import E401, E403
@@ -27,7 +27,7 @@ from app.providers.types import Money as ProviderMoney
 from app.providers.types import ProviderError
 from app.schemas.common import Money, PageParams, Pagination, page_params
 from app.schemas.salary import AdminPayinRequest, AdminSalaryPaymentListResponse, AdminSalaryPaymentResponse
-from app.services import payins
+from app.services import payins, payouts
 
 router = APIRouter(prefix="/v1/admin/salary-payins", tags=["Admin salary pay-ins"])
 logger = get_logger(__name__)
@@ -149,7 +149,12 @@ async def create_payin(
     dependencies=[Depends(RateLimit("admin_payin_check", limit=60, window_seconds=60))],
 )
 async def check_payin(
-    payment_id: uuid.UUID, current: CurrentAdmin, db: DbSession, ctx: Ctx, payment_router: PaymentRouter
+    payment_id: uuid.UUID,
+    current: CurrentAdmin,
+    db: DbSession,
+    ctx: Ctx,
+    payment_router: PaymentRouter,
+    background: BackgroundTasks,
 ) -> AdminSalaryPaymentResponse:
     admin_id = current.account.id
     payment = await run_in_threadpool(payins.get_payment, db, payment_id)
@@ -165,6 +170,8 @@ async def check_payin(
         payment = await run_in_threadpool(payins.mark_admin_payin_unknown, db, payment_id)
         return await run_in_threadpool(_response, payment, "not_found_at_provider")
     outcome = await run_in_threadpool(payins.apply_admin_check, db, ctx, admin_id, result)
+    # The credit may have produced a split with beneficiary transfers: send them after answering.
+    background.add_task(payouts.process_due_in_background, payment_router.payments_for)
     payment = await run_in_threadpool(payins.get_payment, db, payment_id)
     return await run_in_threadpool(_response, payment, outcome.outcome)
 

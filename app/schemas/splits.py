@@ -10,6 +10,7 @@ from app.models.split import AllocationStatus, ExecutionStatus, ExecutionTrigger
 from app.models.split_rule import AllocationType, DestinationType
 from app.schemas.auth import StrictModel
 from app.schemas.common import Money, Pagination
+from app.schemas.payouts import TransferSummary
 from app.schemas.split_rules import MAX_FIXED_KOBO
 
 STATUS_LABELS = {
@@ -51,6 +52,11 @@ class AllocationResponse(BaseModel):
     status: AllocationStatus
     skip_reason: SkipReason | None
     status_label: str = Field(examples=["Skipped — Insufficient Funds"])
+    transfer: "TransferSummary | None" = Field(
+        default=None,
+        description="Beneficiary allocations only: the latest state of the bank transfer (FR-20). "
+        "Full attempt history at GET /v1/payouts/{payout_id}.",
+    )
 
 
 class ExecutionSummary(BaseModel):

@@ -200,19 +200,31 @@ class PayinResult:
 
 @dataclass(frozen=True)
 class TransferRequest:
-    # Our own unique reference. Sending the same reference twice must never pay twice.
+    """One bank transfer instruction (stage 7).
+
+    `reference` is ours and unique per instruction. Sending the same reference twice must never
+    pay twice: providers refuse a reference they have already seen, which is exactly what makes a
+    resend after a timeout safe.
+    """
+
     reference: str
-    recipient_code: str
+    bank_code: str
+    account_number: str = field(repr=False)  # personal data: kept out of tracebacks and debug prints
+    account_name: str = field(repr=False)
     amount: Money
-    reason: str
+    narration: str
 
 
 @dataclass(frozen=True)
 class TransferResult:
-    reference: str
-    provider_reference: str | None
-    status: TransferStatus
-    failure_reason: str | None = None
+    """The provider's answer about one transfer (after creating it, or when asked for its status)."""
+
+    reference: str  # OUR reference (adapters strip any provider-specific additions)
+    status: TransferStatus  # PENDING (queued), SUCCESS or FAILED. Adapters never return RETRYING.
+    provider_status: str  # the provider's own word (NEW, PENDING, SUCCESSFUL, FAILED...)
+    provider_transfer_id: str | None = None
+    fee_kobo: int | None = None  # what the provider charged PaySplit for the transfer, when it says
+    failure_reason: str | None = None  # the provider's short explanation for a failure (no personal data)
 
 
 class WebhookEventType(StrEnum):
@@ -236,6 +248,19 @@ class WebhookEvent:
 
 class ProviderError(Exception):
     """The provider could not be reached or returned an unexpected error."""
+
+
+class TransferNotSent(ProviderError):  # noqa: N818
+    """We are CERTAIN the provider did not create the transfer (nothing was sent, or it refused before
+    creating anything). Safe to try again. Different from a plain ProviderError (e.g. a timeout after
+    sending), where the transfer may or may not exist and must be checked before any retry.
+
+    `code` is a short machine word shown in the payout's history, e.g. proxy_not_configured.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class InvalidWebhookSignature(Exception):

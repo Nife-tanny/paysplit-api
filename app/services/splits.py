@@ -21,7 +21,8 @@ Which funds a run may use:
   payment again").
 
 Beneficiary allocations are set aside in the ledger (payouts_in_transit) and stay
-`pending` until the payout (stage 7) is confirmed, or fails and the money returns.
+`pending` until their payout (services/payouts.py, stage 7) is confirmed, or fails and the
+money returns. The payout row is created in the same transaction as the split.
 """
 
 import hashlib
@@ -49,7 +50,7 @@ from app.models.split import (
 from app.models.split_rule import AllocationType, DestinationType
 from app.models.user import User
 from app.models.wallet import Wallet
-from app.services import audit, ledger, limits, split_rules
+from app.services import audit, ledger, limits, payouts, split_rules
 from app.services.audit import SYSTEM_CONTEXT, RequestContext
 from app.services.eligibility import RestrictedAction, blocker_for, ensure_allowed
 from app.services.split_planner import Plan, RuleInput, TransferAllowance, plan
@@ -226,6 +227,13 @@ def _record(
                 )
             allocation.ledger_transaction_id = posted.transaction.id
         db.add(allocation)
+        if allocation.payout_reference is not None:
+            # The transfer instruction is saved in the SAME transaction as the money set aside:
+            # there can never be reserved money without a payout that will send or return it.
+            db.flush()
+            beneficiary = db.get(Beneficiary, rule.destination_id)
+            assert beneficiary is not None  # noqa: S101
+            payouts.create_for_allocation(db, allocation=allocation, beneficiary=beneficiary)
     db.flush()
     return execution
 

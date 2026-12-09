@@ -36,7 +36,10 @@ def build_paystack() -> PaystackPaymentProvider:
 def build_flutterwave() -> FlutterwavePaymentProvider:
     settings = get_settings()
     return FlutterwavePaymentProvider(
-        secret_key=settings.flutterwave_secret_key, webhook_hash=settings.flutterwave_secret_hash
+        secret_key=settings.flutterwave_secret_key,
+        webhook_hash=settings.flutterwave_secret_hash,
+        transfer_proxy_url=settings.fixie_url,  # transfers ONLY; None = transfers are refused, never sent direct
+        test_transfer_mock=settings.flutterwave_test_transfer_mock,
     )
 
 

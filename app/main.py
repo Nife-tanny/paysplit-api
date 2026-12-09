@@ -16,6 +16,7 @@ from app.api import (
     beneficiaries,
     health,
     kyc,
+    payouts,
     salary,
     split_rules,
     splits,
@@ -113,6 +114,8 @@ def create_app() -> FastAPI:
     app.include_router(admin_ledger.router)
     app.include_router(admin_payins.router)
     app.include_router(splits.admin_router)
+    app.include_router(payouts.router)
+    app.include_router(payouts.admin_router)
 
     get_logger(__name__).info("app_started", environment=settings.environment, version=__version__)
     return app
