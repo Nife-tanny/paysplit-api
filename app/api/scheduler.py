@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Header, Query
 from starlette.concurrency import run_in_threadpool
 
 from app.api.auth import E401, E403
-from app.api.deps import Ctx, CurrentAdmin, DbSession
+from app.api.deps import Ctx, CurrentAdmin, DbSession, Mailer
 from app.core.config import get_settings
 from app.core.errors import AppError, ErrorResponse
 from app.core.rate_limit import RateLimit
@@ -78,11 +78,14 @@ def _response(reports: list[scheduler.JobReport], trigger: RunTrigger, ran_at) -
 async def tick(
     db: DbSession,
     payment_router: PaymentRouter,
+    mailer: Mailer,
     x_scheduler_token: Annotated[str | None, Header()] = None,
 ) -> TickResponse:
     _check_token(x_scheduler_token)
     now = utcnow()
-    reports = await scheduler.tick(db, payment_router.payments_for, trigger=RunTrigger.CRON, now=now)
+    reports = await scheduler.tick(
+        db, payment_router.payments_for, trigger=RunTrigger.CRON, now=now, email_sender=mailer
+    )
     return _response(reports, RunTrigger.CRON, now)
 
 
@@ -102,6 +105,7 @@ async def admin_run(
     db: DbSession,
     ctx: Ctx,
     payment_router: PaymentRouter,
+    mailer: Mailer,
     body: AdminRunRequest | None = None,
 ) -> TickResponse:
     only = body.jobs if body and body.jobs else None
@@ -109,7 +113,9 @@ async def admin_run(
     if unknown:
         raise AppError("unknown_job", f"Unknown job(s): {', '.join(unknown)}.", 422, details={"jobs": unknown})
     now = utcnow()
-    reports = await scheduler.tick(db, payment_router.payments_for, trigger=RunTrigger.ADMIN, now=now, only=only)
+    reports = await scheduler.tick(
+        db, payment_router.payments_for, trigger=RunTrigger.ADMIN, now=now, only=only, email_sender=mailer
+    )
 
     def _audit() -> None:
         audit.record(

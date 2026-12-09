@@ -135,3 +135,31 @@ def send_emails(sender: EmailSender, messages: list[EmailMessage]) -> None:
             logger.error("email_failed", template=message.template, provider=sender.name, reason=str(exc))
         except Exception as exc:  # noqa: BLE001 - a background task must never crash the worker
             logger.error("email_failed", template=message.template, provider=sender.name, error=type(exc).__name__)
+
+
+def notification_email(
+    to_email: str, first_name: str, *, title: str, body: str, kind: str, mandatory: bool
+) -> EmailMessage:
+    """The email copy of an in-app notification (stage 11). Same words as the app shows."""
+    footer = (
+        "This is a security or service notice about your account, so it is always sent."
+        if mandatory
+        else "You can turn this kind of email off in your notification preferences "
+        "(PATCH /v1/me/notification-preferences). It will still appear in the app."
+    )
+    lines = [line for line in body.split("\n") if line.strip()]
+    return EmailMessage(
+        to_email=to_email,
+        to_name=first_name,
+        subject=title,
+        template=f"notification_{kind}",
+        text=f"Hi {first_name},\n\n{body}\n\n{footer}",
+        html=_wrap_html(
+            title,
+            [
+                f"Hi {escape(first_name)},",
+                *(escape(line) for line in lines),
+                f'<span style="color:#6b7280">{footer}</span>',
+            ],
+        ),
+    )

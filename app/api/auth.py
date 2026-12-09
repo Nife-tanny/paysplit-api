@@ -26,7 +26,7 @@ from app.schemas.auth import (
     TokenResponse,
     VerifyEmailRequest,
 )
-from app.services import auth
+from app.services import auth, notifications
 from app.services.auth import AccountKind, TokenPair
 from app.services.emails import send_emails
 
@@ -130,8 +130,11 @@ def resend_verification(
     ),
     dependencies=[Depends(RateLimit("login", limit=10, window_seconds=60))],
 )
-def login(body: SignInRequest, db: DbSession, ctx: Ctx) -> TokenResponse:
-    return token_response(auth.sign_in(db, ctx, AccountKind.USER, email=body.email, password=body.password))
+def login(body: SignInRequest, db: DbSession, ctx: Ctx, mailer: Mailer, background: BackgroundTasks) -> TokenResponse:
+    pair = auth.sign_in(db, ctx, AccountKind.USER, email=body.email, password=body.password)
+    # A sign-in from a new device writes a "new sign-in" security notice: email it right away.
+    background.add_task(notifications.deliver_in_background, mailer)
+    return token_response(pair)
 
 
 @router.post(
