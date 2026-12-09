@@ -204,7 +204,7 @@ This log feeds the tool-choice writeup.
 - **Why**: FR-05 "sensitive identity information is masked and protected": the strongest version is not having it. Smaller breach impact, simpler logs, less compliance surface. The user's UUID links results back without sending Didit any personal data.
 - **Resume**: calling start again returns the unfinished session (FR-04 "return without repeating completed steps"). Didit itself returns the same unfinished session for the same `vendor_data` (verified with real sandbox calls on Dec 9), so even two parallel starts create one session.
 - **Attempts**: capped at 5 per user (`KYC_MAX_ATTEMPTS`) because each live Nigerian lookup costs $0.35; plus a rate limit (10/hour per IP).
-- **Stage 5 consequence (flag)**: Flutterwave's static virtual account needs a BVN (or NIN). Because we don't keep the number, stage 5 must either ask Didit's decision API for it at provisioning time (held in memory only, never stored) or ask the user for it then. In sandbox both providers use test values, so this is decided in stage 5.
+- **Stage 5 consequence**: see "Salary account identity number: fetched from Didit, never stored" below.
 
 ## 2026-12-09 — KYC statuses: three layers, mapped in one place each
 - **Decision**: (1) the Didit adapter maps Didit's exact words to a provider-neutral `KycSessionState` (open, needs_user_action, in_review, approved, rejected, closed, approval_expired); (2) each state gives the Scope's four-value status (pending / in_review / approved / rejected); (3) `services/kyc.py` maps the state to the PRD's seven user statuses. Table in `docs/kyc.md`.
@@ -222,11 +222,29 @@ This log feeds the tool-choice writeup.
 - **Decision**: `services/eligibility.py` lists the FR-06 restricted actions (activate rules, run splits, receive salary / get a salary account, beneficiary transfers, wallet → salary). Money endpoints in stages 4–7 use `Depends(require_eligible(action))`, which answers `403` with `email_not_verified`, `profile_incomplete` or `kyc_required`, plus the action, the KYC status and the next step. `GET /v1/me/eligibility` shows the same list so a client can explain what's locked (FR-02). Configuration endpoints (wallets, beneficiaries, draft rules) don't call it.
 - **Why**: FR-06 "every restricted action is checked by the backend; a user cannot bypass restrictions by sending a direct API request". One function means one place to audit; a test mounts a protected route and calls it directly to prove the bypass fails.
 
-## 2026-12-09 — Tiered limits (proposed amounts)
-- **Decision**: Tier 0 (not approved): ₦0 for transfers and pay-ins (configuration only). Tier 1 (BVN or NIN + liveness approved): ₦1,000,000 per beneficiary transfer, ₦5,000,000 of beneficiary transfers per Lagos calendar day, ₦20,000,000 per single salary pay-in (above that, stage 5 holds the pay-in for review instead of splitting it). Wallet allocations are internal ledger moves and have no limit. Limits live in `services/limits.py` as pure functions; KYC approval never bypasses them (FR-06).
+## 2026-12-09 — Tiered limits: two tiers (approved by Nife, Dec 9)
+- **Decision**: two separate tiers, in `services/limits.py`:
+
+  | Tier | Who | Each beneficiary transfer | Beneficiary transfers per Lagos day | One salary pay-in |
+  |---|---|---|---|---|
+  | `tier_0_unverified` | KYC not approved (any status other than `approved`, including pending review) | ₦0 | ₦0 | ₦0 |
+  | `tier_1_verified` | KYC approved (BVN or NIN + liveness) | ₦1,000,000 | ₦5,000,000 | ₦20,000,000 |
+
+- **Unverified = no money movement at all** (PRD FR-06: no transfers before KYC approval). It is enforced twice: first by the eligibility check (`403 kyc_required` on every money action), and the tier-0 limits of ₦0 are a second, independent guard (`check_transfer` refuses even 1 kobo; `payin_within_limit` is false). Tests: `tests/test_eligibility_limits.py`.
+- Above the pay-in limit, stage 5 holds the pay-in for review instead of splitting it. Wallet allocations are internal ledger moves and have no limit. KYC approval never bypasses limits (FR-06).
 - **Why these numbers**: a salary-routing product must handle real Nigerian salaries; the daily ₦5m matches the transaction ceiling of CBN's top KYC tier, and the per-transfer cap limits damage from a compromised account.
-- **Honest caveat (for the writeup)**: under CBN's three-tier KYC rules, BVN **or** NIN alone is Tier 1 (about ₦50,000 per transaction and a ₦300,000 maximum balance); Tier 2 needs BVN **and** NIN plus an ID document, and Tier 3 adds address verification. Real launch limits would follow those tiers (PRD §14 lists limits as an open compliance decision). For this assessment the proposal keeps the demo usable and is easy to change in one file.
+- **Honest caveat (for the writeup)**: under CBN's three-tier KYC rules, BVN **or** NIN alone is Tier 1 (about ₦50,000 per transaction and a ₦300,000 maximum balance); Tier 2 needs BVN **and** NIN plus an ID document, and Tier 3 adds address verification. Real launch limits would follow those tiers (PRD §14 lists limits as an open compliance decision). For this assessment the amounts keep the demo usable and are easy to change in one file.
 - **Alternatives**: no limits for verified users (the brief expects tiers); CBN Tier 1 numbers (a typical salary couldn't be split).
+
+## 2026-12-09 — Salary account identity number: fetched from Didit, never stored (approved by Nife, for stage 5)
+- **Decision**: when stage 5 creates the Flutterwave static virtual account, it fetches the identity number the user verified from Didit's decision API (`GET /v3/session/{id}/decision/`), passes it straight to Flutterwave in memory, and never stores or logs it (not in the database, audit log, logs or error messages). If the user verified with **NIN**, we send `nin`; with **BVN**, `bvn`. If Didit can't give us a number (or Flutterwave refuses it), the API answers a clear error asking the user to re-verify with BVN (e.g. `409 reverify_with_bvn`).
+- **What Flutterwave accepts (checked Dec 9 with real test-mode calls)**: `POST /v3/virtual-account-numbers` with `is_permanent: true` and only `nin` → `200 "Virtual account created"` (Mock Bank); only `bvn` → `200`; neither → `400 "BVN or NIN is required for static account number"`. Flutterwave's docs say the same ("you need your customer's NIN or BVN"). So NIN users don't need to re-verify; the BVN error path is kept for the cases above.
+- **To check in stage 5**: exactly where Didit's decision puts the number and its type for a Nigerian lookup (the docs show `id_verifications[].id_lookup.comparison` rows with `field: identification_number`, but not the Nigerian type label). Didit's sandbox doesn't run real NIMC/NIBSS lookups, so a simulated session may have no number: stage 5 must say so openly and use Flutterwave's documented test value only in test mode, never silently.
+- **Why**: keeps the "we never hold BVN/NIN" guarantee from stage 3 while still meeting Flutterwave's requirement.
+
+## 2026-12-09 — Didit workflow: Nigeria is lookup-only (checked through the API)
+- **Checked** with `GET /v3/workflows/{uuid}/` (published version 1): `methods.NGA.id_lookup.enabled = true` (source `nga_national_id`), `methods.NGA.document.enabled = false`, `methods.NGA.wallet.enabled = false`, and every Nigerian document type (passport, driver's licence, ID card, residence permit) has `enabled = 0`. Liveness is on (`face_liveness_method = PASSIVE`, `skip_liveness_and_face_match = false`). Minimum age 18.
+- **Left to review (Nife)**: the lookup's outcomes `on_no_match`, `on_partial_match` and `on_provider_error` are all `fallback_to_document`, and `enable_id_verification_fallback = true`. With documents switched off it's unclear what the user then sees; setting them to decline (no match) and review (partial match / provider error) would make the flow strictly lookup-only. Also confirm on the sandbox hosted page that **both BVN and NIN** are offered (the source is named `nga_national_id`).
 
 ## 2026-12-09 — Outgoing request URLs are not logged
 - **Decision**: the `httpx`/`httpcore` loggers are set to WARNING.

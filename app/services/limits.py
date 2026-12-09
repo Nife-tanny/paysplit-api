@@ -1,6 +1,6 @@
 """Tiered transaction limits: unverified vs verified users (Scope §3, Backend brief).
 
-PROPOSED amounts (the PRD leaves limits as an open decision, §14). Every amount
+Amounts proposed in stage 3 and approved by Nife on Dec 9 (the PRD leaves limits as an open decision, §14). Every amount
 is in kobo. See docs/decisions.md for the reasoning and the CBN comparison.
 
 | Tier                         | Beneficiary transfer (each) | Beneficiary transfers per day | One salary pay-in |

@@ -98,7 +98,7 @@ endpoint with `Depends(require_eligible(RestrictedAction.X))`. Before approval t
 
 Wallets, beneficiaries and draft rules stay available before approval (they're configuration).
 
-## Tiered limits (proposed)
+## Tiered limits (approved Dec 9)
 
 | Tier | Each beneficiary transfer | Beneficiary transfers per day | One salary pay-in |
 |---|---|---|---|
