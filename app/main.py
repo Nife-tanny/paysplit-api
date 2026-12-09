@@ -12,6 +12,7 @@ from app.api import (
     admin_auth,
     admin_ledger,
     admin_payins,
+    admin_views,
     auth,
     beneficiaries,
     dashboard,
@@ -138,6 +139,7 @@ def create_app() -> FastAPI:
     app.include_router(dashboard.router)
     app.include_router(history.router)
     app.include_router(history.statements_router)
+    app.include_router(admin_views.router)
 
     get_logger(__name__).info("app_started", environment=settings.environment, version=__version__)
     return app
