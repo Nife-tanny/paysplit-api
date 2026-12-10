@@ -21,6 +21,7 @@ Render's free plan sleeps after 15 idle minutes, so the first call can take abou
 | Read the spec | [`docs/openapi.json`](docs/openapi.json) (same as `/openapi.json`; regenerate with `python scripts/export_api_docs.py`) |
 | See it work end to end | `python scripts/smoke_test.py` ([below](#smoke-test-against-the-live-api)) |
 | Understand the design | [Approach](#approach) below, then [`docs/decisions.md`](docs/decisions.md) (every decision, why, alternatives) |
+| Read why each tool was chosen | [`docs/tool-choices.md`](docs/tool-choices.md) (my tool-choice writeup) |
 | See what the sandboxes block | [Payouts: what works live and what's blocked](#payouts-what-works-live-and-whats-blocked) |
 | Watch the demo | [the demo video](https://drive.google.com/file/d/1zOMxTfebKU2pTPfjGtDto96IthioDewv/view?usp=sharing), and [`docs/demo-script.md`](docs/demo-script.md) (what it shows, step by step) |
 
@@ -44,7 +45,7 @@ what the sandboxes don't allow.
 | CI | GitHub Actions: ruff + pytest on every push |
 | Observability | JSON logs with PII redaction, request IDs, `/health`, optional Sentry |
 
-Why each tool was chosen: [`docs/decisions.md`](docs/decisions.md).
+Why each tool was chosen: [`docs/tool-choices.md`](docs/tool-choices.md) (the short writeup) and [`docs/decisions.md`](docs/decisions.md) (the full decision log).
 
 ## Run it locally
 
@@ -220,7 +221,7 @@ migrations/            Alembic database migrations
 scripts/               create_admin.py, seed_demo.py, smoke_test.py (live end-to-end), webhook_report.py (read-only exactly-once report),
                        export_api_docs.py (OpenAPI + Postman), sandbox_check.py, kyc_simulate.py, transfer_check.py
 tests/                 pytest suite
-docs/                  decisions log, one guide per feature, openapi.json, postman/, api-examples.md, demo-script.md
+docs/                  decisions log, tool-choices.md (writeup), one guide per feature, openapi.json, postman/, api-examples.md, demo-script.md
 prompts/               the prompt used for each build stage
 render.yaml            Render deploy config
 ```
