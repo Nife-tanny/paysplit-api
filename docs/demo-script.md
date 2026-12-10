@@ -5,25 +5,48 @@ sentences to say in your own words. Nothing is typed live except where typing sh
 the demo user, wallets, beneficiary and rules come from the seed script.
 
 **On screen:** Swagger at `/docs` (or a terminal with curl), the Render logs, your Gmail inbox,
-GitHub (README, Actions). Shell variables below follow [`api-examples.md`](api-examples.md):
-`BASE`, `AUTH` (demo user's bearer token), `ADMIN` (admin bearer token), `AUTH_B` (another user).
+GitHub (README, Actions). The shell variables (`$BASE`, `$AUTH`, `$ADMIN`, ids) come from
+`source scripts/demo_env.sh` (below); `AUTH`-style variables are whole headers, used as `-H "$AUTH"`.
 
 ## Before you record (about 40 minutes ahead, not on camera)
 
 The refused transfer needs about 20–30 minutes to finish (3 attempts, picked up by the scheduler
-every 10 minutes), so the "money returned" moment uses a user whose payout has already finished.
+every 10 minutes), so the "money returned" moment uses the smoke3 user from this morning, whose
+Mum payout already failed 3 times and was returned.
 
-1. Wake the service: open https://paysplit-api-m3xg.onrender.com/health.
-2. **Rehearsal user (for 3:40–4:15).** Use the smoke3 user from this morning (`nifetanny+smoke3`),
-   whose Mum payout already failed 3 times and was returned. Or run
-   `python scripts/smoke_test.py --base-url $BASE --email you+rehearsal@gmail.com` now with
-   `FLUTTERWAVE_SECRET_HASH` in `.env` (shows check 19 too) and let it finish. Keep its token as `AUTH_R`.
-3. **Demo user:** `python scripts/seed_demo.py --base-url $BASE --email you+demo@gmail.com --signup`
-   (sign-up, email verification, profile, salary day, wallets Rent / Car / Emergency, beneficiary Mum,
-   the four PRD rules as drafts). Sign in and keep `AUTH`.
-4. Admin signed in (`ADMIN`). A second verified user for the cross-user check (`AUTH_B`: the smoke2 user works).
-5. `.env` has `FLUTTERWAVE_SECRET_HASH` (same value as on Render) for the signed replay.
-6. Open tabs: README, `/docs`, Render logs, Gmail, the latest green GitHub Actions run, the Postman collection.
+**One step:** in Git Bash, from the repo folder with the venv active:
+
+```bash
+source scripts/demo_env.sh
+```
+
+It wakes the API, seeds the demo user (`nifetanny+demo@gmail.com`: wallets, Mum, the four rules as
+drafts), signs in the demo user, the admin, smoke2 and smoke3, and keeps everything as variables
+without showing them: `BASE`, `AUTH`, `ADMIN`, `AUTH_B` (smoke2), `AUTH_R` (smoke3), `DEMO_USER_ID`,
+`WALLET_ID`, `RENT_WALLET_ID`, `CAR_WALLET_ID`, `EMERGENCY_WALLET_ID`, `MUM_BENEFICIARY_ID`,
+`RULE_RENT_ID`, `RULE_MUM_ID`, `RULE_CAR_ID`, `RULE_EMERGENCY_ID`, `SMOKE3_SPLIT_ID`, `SMOKE3_PAYOUT_ID`.
+
+- Passwords are asked hidden (Enter skips one), or read from `.env`: `SEED_DEMO_PASSWORD`,
+  `SMOKE_ADMIN_EMAIL`, `SMOKE_ADMIN_PASSWORD`, `DEMO_SMOKE2_PASSWORD`, `DEMO_SMOKE3_PASSWORD`.
+- The first time, if the demo account doesn't exist, it offers to create it and asks you to paste
+  the **code** from the verification email (copy it, don't open the link).
+- Access tokens last 15 minutes: run it again right before you record (about 10 seconds).
+
+**smoke2 / smoke3 passwords:** the smoke test made a random password for each run and never saved
+or printed it, so reset them once (the reset email shows a plain-text code):
+
+```bash
+curl -s -X POST $BASE/v1/auth/password/forgot -H 'content-type: application/json' -d '{"email":"nifetanny+smoke3@gmail.com"}'
+# paste the code from the "Reset your PaySplit password" email, and pick a new password:
+curl -s -X POST $BASE/v1/auth/password/reset -H 'content-type: application/json' \
+  -d '{"token":"<code>","new_password":"<new password>","confirm_password":"<new password>"}'
+```
+
+Same for `nueltanny+smoke2@gmail.com` (that inbox). Then put the new passwords in `.env` as
+`DEMO_SMOKE2_PASSWORD` / `DEMO_SMOKE3_PASSWORD`, or type them when asked.
+
+Also: `.env` has `FLUTTERWAVE_SECRET_HASH` (same value as on Render) for the signed replay. Open tabs:
+README, `/docs`, Render logs, Gmail, the latest green GitHub Actions run, the Postman collection.
 
 ## 0:00–0:30 · Intro and architecture
 
@@ -38,7 +61,7 @@ Show the README top ("Live API" and the table), then scroll to "Approach".
 
 1. Gmail: show the verification email the seed sign-up produced (the plain-text code). `GET /v1/me`:
    email verified, profile done, KYC not started.
-2. `POST /v1/split-rules/{rent_rule_id}/activate` → **403 `kyc_required`**. (Money can't move until KYC
+2. `POST /v1/split-rules/$RULE_RENT_ID/activate` → **403 `kyc_required`**. (Money can't move until KYC
    is approved: rules can't be activated, Run Now and transfers are refused, by the server.)
 3. `POST /v1/kyc/sessions` → open the Didit `url` for two seconds (BVN/NIN + liveness page). Then
    `python scripts/kyc_simulate.py <session_id> Approved`, and `GET /v1/kyc` → `approved`. Optional:
@@ -60,8 +83,8 @@ clause if you like: "a failed lookup becomes Action required so the user can ret
    Then `GET /v1/beneficiaries` → Mum, account number masked `******0031`.
 3. `GET /v1/split-rules` → Rent ₦100,000 fixed (priority 1), Mum 25% (2), Car ₦120,000 fixed (3),
    Emergency 10% (4). Activate them: `POST /v1/salary-account` first (Flutterwave static virtual account),
-   then `POST /v1/split-rules/{id}/activate` ×4 (or `seed_demo.py ... --activate`).
-4. **10 seconds, security:** `GET /v1/wallets/{demo_wallet_id}` with `AUTH_B` → **404**.
+   then `POST /v1/split-rules/$RULE_RENT_ID/activate`, and the same for `$RULE_MUM_ID`, `$RULE_CAR_ID`, `$RULE_EMERGENCY_ID`.
+4. **10 seconds, security:** `curl -s -H "$AUTH_B" $BASE/v1/wallets/$WALLET_ID` → **404**.
 
 > Say: rules mix fixed amounts and percentages with priorities; percentages always use the original
 > salary. The beneficiary's name comes from the bank lookup, and another user asking for this wallet
@@ -69,8 +92,12 @@ clause if you like: "a failed lookup becomes Action required so the user can ret
 
 ## 2:00–3:00 · Salary arrives: the automatic split
 
-1. As admin: `POST /v1/admin/salary-payins` with `{"user_id": ..., "amount_kobo": 25000000}` and an
-   `Idempotency-Key`. Send the **same request again** → same pay-in id (10 seconds, worth it).
+1. As admin (`KEY` = any new value, e.g. `KEY=demo-$(date +%s)`):
+   ```bash
+   curl -s -X POST $BASE/v1/admin/salary-payins -H "$ADMIN" -H "Idempotency-Key: $KEY" \
+     -H 'content-type: application/json' -d '{"user_id":"'$DEMO_USER_ID'","amount_kobo":25000000}'
+   ```
+   Send the **same command again** → same pay-in id (10 seconds, worth it).
 2. Wait about 20–30 seconds (talk over it), then `GET /v1/salary-payments` → confirmed ₦250,000.
 3. `GET /v1/splits/{id}`: Rent ₦100,000 successful · Mum ₦62,500 pending transfer · **Car skipped:
    requested ₦120,000, available ₦87,500** · Emergency ₦25,000 · **₦62,500 stays** in the salary account.
@@ -102,9 +129,9 @@ clause if you like: "a failed lookup becomes Action required so the user can ret
 
 Switch to the rehearsal user (`AUTH_R`).
 
-1. `GET /v1/payouts/{id}` → 3 attempts (`psout_...`, `_r2`, `_r3`), each `failed` with Flutterwave's
+1. `curl -s -H "$AUTH_R" $BASE/v1/payouts/$SMOKE3_PAYOUT_ID` → 3 attempts (`psout_...`, `_r2`, `_r3`), each `failed` with Flutterwave's
    "merchant is not enabled to make transfers", status **failed**.
-2. `GET /v1/splits/{id}` → **Partially Completed**. `GET /v1/balances` → salary account back to ₦125,000
+2. `curl -s -H "$AUTH_R" $BASE/v1/splits/$SMOKE3_SPLIT_ID` → **Partially Completed**. `GET /v1/balances` → salary account back to ₦125,000
    (₦62,500 left over + ₦62,500 returned).
 3. Gmail → the "transfer failed" email (mandatory, always sent).
 4. Optional, 5 seconds: `python scripts/scheduler_status.py` → `payout_reconciliation` running every 10
