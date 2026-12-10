@@ -50,10 +50,16 @@ class FallbackAccountNameResolver(AccountNameResolver):
 
     How the answers combine:
     - any resolver returns a name -> that name wins (the others are not asked);
-    - no name, and at least one resolver said "this account doesn't exist" -> AccountNotFound,
+    - no name, and the FIRST (primary) resolver said "this account doesn't exist" -> AccountNotFound,
       so the user fixes the number (FR-12: invalid details block creation);
-    - no name, and every resolver was unavailable -> AccountLookupUnavailable. The service then
-      saves the beneficiary as "name unverified" instead of blocking the user.
+    - no name otherwise (primary unavailable; a fallback's "not found" or outage) ->
+      AccountLookupUnavailable. The service then saves the beneficiary as "name unverified"
+      instead of blocking the user (Nife's stage 4 rule).
+
+    Why only the primary's "not found" is final: the fallback is there for when the primary is down,
+    and Paystack's test mode can't look up most real accounts (it answers "not found" for them).
+    Letting its "not found" block the user would turn a Flutterwave outage into a wrong "your account
+    number is wrong" error.
 
     A "not found" from the first resolver does NOT stop the chain: in test mode Flutterwave only
     knows its own test accounts, so Paystack gets a chance to confirm a real account.
@@ -66,12 +72,15 @@ class FallbackAccountNameResolver(AccountNameResolver):
         self.name = "+".join(r.name for r in resolvers)
 
     async def resolve(self, account_number: str, bank_code: str) -> ResolvedAccount:
+        primary = self.resolvers[0]
+        primary_said_not_found = False
         not_found_by: list[str] = []
         for resolver in self.resolvers:
             try:
                 account = await resolver.resolve(account_number, bank_code)
             except AccountNotFound:
                 not_found_by.append(resolver.name)
+                primary_said_not_found = primary_said_not_found or resolver is primary
                 continue
             except AccountLookupUnavailable:
                 continue
@@ -81,6 +90,11 @@ class FallbackAccountNameResolver(AccountNameResolver):
                 bank_code=account.bank_code,
                 provider=resolver.name,
             )
-        if not_found_by:
+        if primary_said_not_found:
             raise AccountNotFound(f"Account not found by {', '.join(not_found_by)}")
+        if not_found_by:
+            # Primary couldn't answer; only a fallback said "not found": not proof enough to block.
+            raise AccountLookupUnavailable(
+                f"{primary.name} unavailable; {', '.join(not_found_by)} found no match (not final)"
+            )
         raise AccountLookupUnavailable("No account lookup provider could answer")

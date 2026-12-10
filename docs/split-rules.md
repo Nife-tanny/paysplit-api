@@ -19,8 +19,11 @@ Plain-language guide to what stage 4 built and how to try it. FR numbers are fro
 3. **Flutterwave, then Paystack** (`FallbackAccountNameResolver`). First name found wins.
 4. Outcomes:
    - name found → stored in the cache, beneficiary `name_status: verified`;
-   - "account doesn't exist" (and no provider found it) → `422 account_not_found`, nothing saved;
-   - every provider unavailable → beneficiary saved with `name_status: unverified` (not blocked).
+   - Flutterwave (the primary) says "account doesn't exist" and Paystack doesn't find it either →
+     `422 account_not_found`, nothing saved;
+   - Flutterwave unavailable and Paystack unavailable or "not found" → beneficiary saved with
+     `name_status: unverified` (not blocked). Only the primary's "not found" is final: Paystack's
+     test mode answers "not found" for most real accounts, so it can't prove a number is wrong.
      `POST /v1/beneficiaries/{id}/verify-name` retries. A rule paying an unverified beneficiary can't be activated.
 5. Abuse guard: lookup reveals names, so it is limited per IP (20/min) and per user (30/hour).
 

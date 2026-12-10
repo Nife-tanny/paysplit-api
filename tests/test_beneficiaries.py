@@ -13,6 +13,7 @@ from tests.stage4_helpers import (
     DEMO_ACCOUNT,
     DEMO_BANK,
     DEMO_NAME,
+    FakeResolver,
     Providers,
     activate,
     add_beneficiary,
@@ -284,3 +285,29 @@ def test_beneficiary_endpoints_need_a_customer_token(api: TestClient, providers:
     assert api.post(RESOLVE, json={"bank_code": DEMO_BANK, "account_number": DEMO_ACCOUNT}).status_code == 401
     bogus = {"Authorization": "Bearer not-a-token"}
     assert api.post("/v1/beneficiaries", json={}, headers=bogus).status_code == 401
+
+
+def test_primary_down_and_fallback_not_found_saves_unverified_not_422(
+    api: TestClient, db: Session, ada: dict, providers: Providers
+) -> None:
+    """The bug: Flutterwave down + Paystack "not found" (its test mode can't see most real
+    accounts) used to answer 422. Nife's stage 4 rule says: save as "name unverified"."""
+    from app.providers.account_lookup import FallbackAccountNameResolver
+    from app.providers.registry import get_account_name_resolver
+
+    primary_down = FakeResolver()
+    primary_down.down = True
+    fallback = FakeResolver()
+    fallback.names = {}  # answers "not found" for everything
+    chain = FallbackAccountNameResolver([primary_down, fallback])
+    api.app.dependency_overrides[get_account_name_resolver] = lambda: chain  # type: ignore[attr-defined]
+
+    response = api.post(
+        "/v1/beneficiaries",
+        json={"name": "Mum", "category": "family", "bank_code": "058", "account_number": "0123456789"},
+        headers=ada,
+    )
+    assert response.status_code == 201
+    assert response.json()["name_status"] == "unverified" and response.json()["account_name"] is None
+    assert len(primary_down.calls) == 1 and len(fallback.calls) == 1
+    assert db.scalar(select(func.count()).select_from(ResolvedAccountName)) == 0  # nothing cached

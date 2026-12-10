@@ -182,6 +182,29 @@ async def test_not_found_by_one_and_unavailable_other_is_not_found() -> None:
         await chain.resolve("1234567890", "044")
 
 
+async def test_not_found_by_both_is_not_found() -> None:
+    chain = FallbackAccountNameResolver(
+        [Scripted("flutterwave", AccountNotFound("invalid")), Scripted("paystack", AccountNotFound("invalid"))]
+    )
+    with pytest.raises(AccountNotFound):
+        await chain.resolve("1234567890", "044")
+
+
+async def test_primary_down_and_fallback_not_found_is_unverified_not_blocked() -> None:
+    """Nife's stage 4 rule: if the lookups fail, save as "name unverified". Only the primary's
+    "not found" is final (Paystack test mode answers "not found" for most real accounts)."""
+    chain = FallbackAccountNameResolver(
+        [Scripted("flutterwave", AccountLookupUnavailable("503")), Scripted("paystack", AccountNotFound("invalid"))]
+    )
+    with pytest.raises(AccountLookupUnavailable):
+        await chain.resolve("1234567890", "044")
+
+
+async def test_a_single_resolver_not_found_is_not_found() -> None:
+    with pytest.raises(AccountNotFound):
+        await FallbackAccountNameResolver([Scripted("flutterwave", AccountNotFound("x"))]).resolve("1234567890", "044")
+
+
 async def test_not_found_by_the_first_still_asks_the_fallback() -> None:
     """Flutterwave test mode only knows its own test accounts, so Paystack gets a say."""
     second = Scripted("paystack", "REAL PERSON")
