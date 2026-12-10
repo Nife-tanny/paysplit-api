@@ -80,6 +80,11 @@ def sign_up(
     response_model=MessageResponse,
     responses={**E400, **E429},
     summary="Verify email with the token from the email (FR-01)",
+    description=(
+        "Send the verification code shown in the email (the same value as the link's `token=`). "
+        "Using the same unexpired code again after it verified the account answers 200 and changes "
+        "nothing; cancelled, expired or unknown codes answer 400 `invalid_token`."
+    ),
     dependencies=[Depends(RateLimit("verify_email", limit=20, window_seconds=60))],
 )
 def verify_email(body: VerifyEmailRequest, db: DbSession, ctx: Ctx) -> MessageResponse:
@@ -92,7 +97,10 @@ def verify_email(body: VerifyEmailRequest, db: DbSession, ctx: Ctx) -> MessageRe
     response_model=MessageResponse,
     responses={**E400, **E429},
     summary="Verify email by opening the link in the email",
-    description="The link in the verification email points here, so it works without a frontend.",
+    description=(
+        "The link in the verification email points here, so it works without a frontend. Opening it "
+        "uses the token (opening it again is still a harmless 200)."
+    ),
     dependencies=[Depends(RateLimit("verify_email", limit=20, window_seconds=60))],
 )
 def verify_email_link(

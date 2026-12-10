@@ -59,6 +59,11 @@ Fix, in order:
    `X-Scheduler-Token: <same value as SCHEDULER_TOKEN on Render>`, and a second job `GET /health`.
    The token is entered only in cron-job.org's form, never in chat or the repo. Every job is
    idempotent, so GitHub and cron-job.org both ticking is harmless.
+3. Check it's ticking: `python scripts/scheduler_status.py --base-url <live URL>` signs in as an admin
+   (`SMOKE_ADMIN_EMAIL` / `SMOKE_ADMIN_PASSWORD` from `.env`) and lists each job's latest run plus the
+   cron-triggered ticks of the last 2 hours with the gap between them (about 10 minutes). It exits 1
+   if the newest cron tick is older than 25 minutes. cron-job.org's job history page shows the same
+   from the caller's side (HTTP 200 and the jobs each tick ran).
 
 ## Security
 - The tick endpoint takes no user login: it is called by a machine. It requires the

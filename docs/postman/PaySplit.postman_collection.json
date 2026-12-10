@@ -137,7 +137,7 @@
                 "verify-email"
               ]
             },
-            "description": "Verify email with the token from the email (FR-01)",
+            "description": "Send the verification code shown in the email (the same value as the link's `token=`). Using the same unexpired code again after it verified the account answers 200 and changes nothing; cancelled, expired or unknown codes answer 400 `invalid_token`.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"token\": \"string\"\n}"
@@ -167,7 +167,7 @@
                 }
               ]
             },
-            "description": "The link in the verification email points here, so it works without a frontend."
+            "description": "The link in the verification email points here, so it works without a frontend. Opening it uses the token (opening it again is still a harmless 200)."
           }
         },
         {

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.db.base import utcnow
 from app.db.session import get_sessionmaker
-from app.models import OneTimeToken, User
+from app.models import AuditLog, OneTimeToken, User
 from app.providers.email import InMemoryEmailSender
 from app.services import auth
 from app.services.audit import RequestContext
@@ -116,13 +116,28 @@ def test_verify_email_link_works_with_get(api: TestClient, db: Session, outbox: 
     assert db.scalar(select(User.email_verified_at)) is not None
 
 
-def test_verification_token_works_only_once(api: TestClient, outbox: InMemoryEmailSender) -> None:
+def test_opening_the_same_link_twice_is_a_harmless_success(
+    api: TestClient, db: Session, outbox: InMemoryEmailSender
+) -> None:
+    # e.g. a browser (or an email scanner) opened the link, then the person pasted the same token.
     api.post("/v1/auth/signup", json=signup_body())
     token = verification_token(outbox)
-    assert api.post("/v1/auth/verify-email", json={"token": token}).status_code == 200
+    assert api.get("/v1/auth/verify-email", params={"token": token}).status_code == 200
+    first_verified_at = db.scalar(select(User.email_verified_at))
+    db.rollback()
     again = api.post("/v1/auth/verify-email", json={"token": token})
-    assert again.status_code == 400
-    assert again.json()["error"]["code"] == "invalid_token"
+    assert again.status_code == 200
+    assert db.scalar(select(User.email_verified_at)) == first_verified_at  # nothing changed
+    audits = db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "user.email_verified"))
+    assert audits == 1
+
+
+def test_verification_email_also_shows_the_code_as_plain_text(api: TestClient, outbox: InMemoryEmailSender) -> None:
+    # Click tracking rewrites links, never plain text, so the code always survives.
+    api.post("/v1/auth/signup", json=signup_body())
+    token = verification_token(outbox)
+    message = outbox.outbox[-1]
+    assert f"\n{token}\n" in message.text and token in message.html
 
 
 def test_invalid_or_expired_verification_token_does_not_verify(

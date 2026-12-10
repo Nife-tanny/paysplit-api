@@ -135,6 +135,25 @@ def _emails_sent_last_hour(db: Session, account: Account, purpose: TokenPurpose)
     )
 
 
+def _already_verified_by(db: Session, token: str) -> User | None:
+    """The user, if this is the unexpired token that ALREADY verified them (a repeat of the same link).
+
+    Other links that were cancelled when the email got verified still answer "invalid".
+    """
+    row = db.scalar(
+        select(OneTimeToken).where(
+            OneTimeToken.token_hash == hash_token(token),
+            OneTimeToken.purpose == TokenPurpose.EMAIL_VERIFICATION.value,
+        )
+    )
+    if row is None or row.used_at is None or row.expires_at <= _now() or row.user_id is None:
+        return None
+    user = db.get(User, row.user_id)
+    if user is None or user.email_verified_at is None or user.email_verified_at != row.used_at:
+        return None
+    return user
+
+
 def _consume_token(db: Session, token: str, purpose: TokenPurpose) -> OneTimeToken:
     """Find a valid token, lock it, mark it used. Raises INVALID_TOKEN otherwise."""
     row = db.scalar(
@@ -161,7 +180,9 @@ def _invalidate_tokens(db: Session, account: Account, purpose: TokenPurpose) -> 
 def _verification_message(account: User, token: str) -> EmailMessage:
     settings = get_settings()
     link = f"{settings.base_url}/v1/auth/verify-email?token={token}"
-    return emails.verification_email(account.email, account.first_name, link, settings.email_verification_hours)
+    return emails.verification_email(
+        account.email, account.first_name, link, settings.email_verification_hours, code=token
+    )
 
 
 def _new_verification_email(db: Session, user: User) -> list[EmailMessage]:
@@ -219,12 +240,24 @@ def _handle_duplicate_sign_up(db: Session, ctx: RequestContext, user: User) -> l
 
 
 def verify_email(db: Session, ctx: RequestContext, token: str) -> User:
+    """Mark the email verified. Repeating it with the same (unexpired) link is a harmless success.
+
+    Why repeats succeed: opening the link in a browser uses the token, and so can an email
+    security scanner that "clicks" links before the person does. If the account is already
+    verified, a second use of a genuine, unexpired verification token changes nothing, so it
+    answers "verified" instead of a confusing "invalid link". Password-reset tokens stay strictly
+    single-use (they change something every time).
+    """
+    already = _already_verified_by(db, token)
+    if already is not None:
+        return already
     row = _consume_token(db, token, TokenPurpose.EMAIL_VERIFICATION)
     user = db.get(User, row.user_id)
     if user is None:
         raise INVALID_TOKEN
     if user.email_verified_at is None:
-        user.email_verified_at = _now()
+        # Same instant as the token's used_at: that's how a repeat of THIS link is recognised later.
+        user.email_verified_at = row.used_at
     _invalidate_tokens(db, user, TokenPurpose.EMAIL_VERIFICATION)
     audit.record(
         db, ctx, "user.email_verified", actor_type="user", actor_id=user.id, target_type="user", target_id=user.id
