@@ -1,103 +1,140 @@
-# Demo script (3–5 minutes)
+# Demo script (target 4:45, hard limit 5:00)
 
-The brief asks for "a short demo (3–5 minutes) showing the key flows working end to end". This
-script shows the graded things in order: money correctness, idempotency, security, real sandbox
-integrations, and the reasoning behind them. Times are targets; the spoken lines are suggestions
-to put in your own words.
+Follows Nife's demo outline. Each section has what to show, the exact calls, and one or two
+sentences to say in your own words. Nothing is typed live except where typing shows a feature:
+the demo user, wallets, beneficiary and rules come from the seed script.
 
-**Tools on screen:** a terminal (curl or the smoke test), Swagger at `/docs`, and the Render logs.
+**On screen:** Swagger at `/docs` (or a terminal with curl), the Render logs, your Gmail inbox,
+GitHub (README, Actions). Shell variables below follow [`api-examples.md`](api-examples.md):
+`BASE`, `AUTH` (demo user's bearer token), `ADMIN` (admin bearer token), `AUTH_B` (another user).
 
-## Before you record (10 minutes, not on camera)
+## Before you record (about 40 minutes ahead, not on camera)
 
-1. Wake the service: open https://paysplit-api-m3xg.onrender.com/health (the free plan sleeps).
-2. Seed the demo user (profile, wallets, Mum, the four PRD rules as drafts):
-   `python scripts/seed_demo.py --base-url https://paysplit-api-m3xg.onrender.com --email you+demo@gmail.com --signup`
-3. Have your admin login ready (`scripts/create_admin.py`, done once) and a second, already
-   verified user for the "user A can't see user B" check (any smoke-test user works).
-4. Sign in as the demo user and keep `TOKEN` / `ADMIN` ready in the shell ([`api-examples.md`](api-examples.md)).
-5. Optional safety net: record one full `python scripts/smoke_test.py` run beforehand. If a
-   sandbox is slow on the day, show that recording for steps 3–5.
+The refused transfer needs about 20–30 minutes to finish (3 attempts, picked up by the scheduler
+every 10 minutes), so the "money returned" moment uses a user whose payout has already finished.
 
-## 0:00–0:30 · What PaySplit is and how it's built
+1. Wake the service: open https://paysplit-api-m3xg.onrender.com/health.
+2. **Rehearsal user (for 3:40–4:15).** Use the smoke3 user from this morning (`nifetanny+smoke3`),
+   whose Mum payout already failed 3 times and was returned. Or run
+   `python scripts/smoke_test.py --base-url $BASE --email you+rehearsal@gmail.com` now with
+   `FLUTTERWAVE_SECRET_HASH` in `.env` (shows check 19 too) and let it finish. Keep its token as `AUTH_R`.
+3. **Demo user:** `python scripts/seed_demo.py --base-url $BASE --email you+demo@gmail.com --signup`
+   (sign-up, email verification, profile, salary day, wallets Rent / Car / Emergency, beneficiary Mum,
+   the four PRD rules as drafts). Sign in and keep `AUTH`.
+4. Admin signed in (`ADMIN`). A second verified user for the cross-user check (`AUTH_B`: the smoke2 user works).
+5. `.env` has `FLUTTERWAVE_SECRET_HASH` (same value as on Render) for the signed replay.
+6. Open tabs: README, `/docs`, Render logs, Gmail, the latest green GitHub Actions run, the Postman collection.
 
-Show the README's top and `/docs`.
+## 0:00–0:30 · Intro and architecture
 
-> "PaySplit takes a confirmed salary and splits it into savings wallets and bank transfers using
-> the user's rules. It's a FastAPI and Postgres API on Render. Money is always whole kobo, every
-> movement is a balanced double-entry ledger transaction, and Didit and Flutterwave sit behind
-> provider interfaces, so the split engine never talks to a provider directly."
+Show the README top ("Live API" and the table), then scroll to "Approach".
+
+> Say: PaySplit takes a confirmed salary and routes it into savings wallets and bank transfers
+> using the user's rules. It's Python and FastAPI on Render, with Didit for KYC and Flutterwave for
+> payments behind adapter interfaces, and every naira movement is a balanced double-entry ledger entry
+> in whole kobo.
 
 ## 0:30–1:15 · Onboarding and the KYC gate
 
-1. `GET /v1/me` for the seeded user: profile done, KYC not started, four draft rules.
-2. Try `POST /v1/split-rules/{id}/activate` → **403 `kyc_required`**.
-3. `POST /v1/kyc/sessions` → show the Didit `hosted_url` (open it briefly), then
-   `python scripts/kyc_simulate.py <session id> Approved`. Show `GET /v1/kyc` → `approved`, and the
-   `webhook_received` line for `didit` in Render logs.
+1. Gmail: show the verification email the seed sign-up produced (the plain-text code). `GET /v1/me`:
+   email verified, profile done, KYC not started.
+2. `POST /v1/split-rules/{rent_rule_id}/activate` → **403 `kyc_required`**. (Money can't move until KYC
+   is approved: rules can't be activated, Run Now and transfers are refused, by the server.)
+3. `POST /v1/kyc/sessions` → open the Didit `url` for two seconds (BVN/NIN + liveness page). Then
+   `python scripts/kyc_simulate.py <session_id> Approved`, and `GET /v1/kyc` → `approved`. Optional:
+   the Render log line `webhook_received ... didit ... applied`.
 
-> "Before verification you can set things up, but nothing that moves money. The server enforces
-> that, not a UI. The result comes back by a signed webhook, and a late or duplicate event can't
-> move a decided status backwards."
+> Say: before verification a user can set things up, but nothing that moves money, and that's enforced
+> by the API, not a screen. The KYC result arrives by a signed webhook, and a late or repeated event
+> can't move a decided status backwards.
 
-## 1:15–2:30 · Salary in, split once (the core money flow)
+*Skip on the day:* the "no match" → Action required case. Didit's simulate tool can't produce it (only a
+real hosted-page run with the "no match" scenario can), and it costs 30+ seconds. Mention it in one
+clause if you like: "a failed lookup becomes Action required so the user can retry".
 
-1. `POST /v1/salary-account` → a Flutterwave static virtual account. Activate the four rules.
-2. As admin: `POST /v1/admin/salary-payins` with `amount_kobo: 25000000` and an `Idempotency-Key`.
-   **Send the exact same request again** → same pay-in id.
-3. After ~30 s: `GET /v1/salary-payments` → confirmed ₦250,000; `GET /v1/splits/{id}`:
-   Rent ₦100,000 successful · Mum ₦62,500 pending transfer · **Car skipped: requested ₦120,000,
-   available ₦87,500** · Emergency ₦25,000 · **₦62,500 stays** in the salary account.
+## 1:15–2:00 · Setup: wallets, beneficiary, rules
 
-> "The salary is only credited after Flutterwave's verify API confirms it: the webhook is a hint,
-> never the source of truth for the amount. Rules run in priority order, percentages use the
-> original salary, and a fixed rule that can't be fully funded is skipped, never half-paid, with
-> both amounts recorded."
+1. `GET /v1/wallets` → Rent, Car, Emergency (seeded).
+2. **Live, because it shows a feature:** `POST /v1/beneficiaries/resolve-account` with
+   `{"bank_code": "044", "account_number": "0690000031"}` → **"Forrest Green"** from Flutterwave's lookup.
+   Then `GET /v1/beneficiaries` → Mum, account number masked `******0031`.
+3. `GET /v1/split-rules` → Rent ₦100,000 fixed (priority 1), Mum 25% (2), Car ₦120,000 fixed (3),
+   Emergency 10% (4). Activate them: `POST /v1/salary-account` first (Flutterwave static virtual account),
+   then `POST /v1/split-rules/{id}/activate` ×4 (or `seed_demo.py ... --activate`).
+4. **10 seconds, security:** `GET /v1/wallets/{demo_wallet_id}` with `AUTH_B` → **404**.
 
-## 2:30–3:15 · Duplicates can't double-pay (idempotency)
+> Say: rules mix fixed amounts and percentages with priorities; percentages always use the original
+> salary. The beneficiary's name comes from the bank lookup, and another user asking for this wallet
+> gets a 404, so they can't even learn it exists.
 
-1. Replay the pay-in webhook: Flutterwave's resend
-   (`POST https://api.flutterwave.com/v3/transactions/<id>/resend-hook`, done by the smoke test) or
-   the Render log line showing `"outcome": "duplicate"`.
-2. `GET /v1/splits` → still **one** split. Show `python scripts/webhook_report.py`: each count 1,
-   "exactly-once holds (0 problems)".
+## 2:00–3:00 · Salary arrives: the automatic split
 
-> "Flutterwave really did re-send events to us, for hours. Every copy after the first is answered
-> 'duplicate'. One split per salary payment is a database unique constraint, so even five copies
-> arriving at the same moment produce one split. That's tested."
+1. As admin: `POST /v1/admin/salary-payins` with `{"user_id": ..., "amount_kobo": 25000000}` and an
+   `Idempotency-Key`. Send the **same request again** → same pay-in id (10 seconds, worth it).
+2. Wait about 20–30 seconds (talk over it), then `GET /v1/salary-payments` → confirmed ₦250,000.
+3. `GET /v1/splits/{id}`: Rent ₦100,000 successful · Mum ₦62,500 pending transfer · **Car skipped:
+   requested ₦120,000, available ₦87,500** · Emergency ₦25,000 · **₦62,500 stays** in the salary account.
+4. `GET /v1/admin/ledger/integrity` → `ok: true`, 0 unbalanced.
 
-## 3:15–4:00 · Transfers, failures and the ledger
+> Say: Flutterwave's webhook is only a hint; the salary is credited after Flutterwave's verify API
+> confirms it. Rules run in priority order, a fixed rule that can't be fully funded is skipped, never
+> half-paid, with both amounts recorded, and the leftover stays in the salary account.
 
-1. `GET /v1/payouts/{id}` for Mum: each attempt with its reference and Flutterwave's answer.
-2. `GET /v1/admin/ledger/integrity` → `ok: true`, debits = credits.
+## 3:00–3:40 · Idempotency: the signed webhook replay (smoke check 19)
 
-> "Flutterwave's test account refuses transfers until they enable it. PaySplit records each
-> attempt, checks before any retry, retries with new references, and after three refusals returns
-> the money with a reversal entry. Nothing is lost or counted twice, and the ledger still balances."
+1. `GET /v1/admin/salary-payins?user_id=<demo user id>` → copy `provider_transaction_id` and `reference`.
+2. Send a signed copy of that same webhook (Git Bash, from the repo folder):
+   ```bash
+   HASH=$(grep '^FLUTTERWAVE_SECRET_HASH=' .env | cut -d= -f2-)
+   curl -s -X POST $BASE/webhooks/flutterwave -H "verif-hash: $HASH" -H 'content-type: application/json' \
+     -d '{"event":"charge.completed","data":{"id":<provider_transaction_id>,"tx_ref":"<reference>","status":"successful"}}'
+   ```
+   → `"outcome": "duplicate"`. `GET /v1/splits` → still **one** split.
+3. **5 seconds:** the same curl with `verif-hash: wrong` → **401**.
+4. `python scripts/webhook_report.py` → per-payment counts all 1, "exactly-once holds (0 problems)".
+   (Or show the rehearsal smoke test's "[PASS] Replayed webhook answered 'duplicate'" line.)
 
-(If transfers get enabled before the demo, show the transfer succeeding instead.)
+> Say: providers do re-send webhooks; Flutterwave re-sent ours for hours on day one. Every copy after
+> the first is answered duplicate, and one split per salary payment is a database unique constraint,
+> so even simultaneous copies can't run it twice. Only a wrong signature is rejected.
 
-## 4:00–4:40 · Security in 40 seconds
+## 3:40–4:15 · Payout failure handled: money returned
 
-1. User B's token on user A's wallet → **404**. A user token on `/v1/admin/users` → refused.
-2. A webhook with a wrong `verif-hash` → **401**.
-3. Eleven quick wrong logins → **429** with `Retry-After`.
-4. `GET /v1/beneficiaries` → account numbers masked; mention the audit log and that BVN/NIN is never stored.
+Switch to the rehearsal user (`AUTH_R`).
 
-> "Every endpoint checks ownership, admins are a separate account type created only from the
-> command line, and sensitive actions are in an audit log the database won't let anyone edit."
+1. `GET /v1/payouts/{id}` → 3 attempts (`psout_...`, `_r2`, `_r3`), each `failed` with Flutterwave's
+   "merchant is not enabled to make transfers", status **failed**.
+2. `GET /v1/splits/{id}` → **Partially Completed**. `GET /v1/balances` → salary account back to ₦125,000
+   (₦62,500 left over + ₦62,500 returned).
+3. Gmail → the "transfer failed" email (mandatory, always sent).
+4. Optional, 5 seconds: `python scripts/scheduler_status.py` → `payout_reconciliation` running every 10
+   minutes (that's what retried it).
 
-## 4:40–5:00 · Close
+> Say: three providers refused live transfers for account reasons: Paystack for unregistered businesses,
+> and Flutterwave's v3 and v4 sandboxes. It's documented with the exact errors in the README. PaySplit
+> still sends the real call, retries, then returns the money with a new reversal entry, so nothing is
+> lost and the ledger balances. The success path is proven by tests through the real adapters.
 
-Show `docs/decisions.md` and the green GitHub Actions run.
+## 4:15–4:45 · Records and quality
 
-> "Every decision, and what I didn't choose, is in the decision log. There are over 500 automated
-> tests, including duplicate webhooks, concurrent requests, insufficient funds and cross-user
-> access, and the smoke test runs the whole flow against the live URL."
+1. `GET /v1/transactions` (demo user) → the movements; open one receipt:
+   `GET /v1/transactions/{id}/receipt.pdf`.
+2. `GET /v1/statements?from=2026-12-01&to=2026-12-31&format=csv` (or `format=pdf`).
+3. GitHub Actions: the latest green run (622 tests). Then `/docs` and the Postman collection file.
+
+> Say: history, receipts and statements all come from the ledger, so they can't disagree with the
+> balances. There are 622 automated tests, including duplicates, concurrency, insufficient funds and
+> cross-user access, and the spec is generated from the code so a frontend team can trust it.
 
 ## Backup answers (likely questions)
 
-- *Why integer kobo?* Floats can't represent 0.10 exactly; integers can't drift.
-- *What if Render is asleep when Flutterwave calls?* Flutterwave retries non-200 answers; the
-  scheduler also reconciles pending pay-ins and payouts and catches missed splits.
-- *Why is the expected salary date not a trigger?* The PRD says only a confirmed pay-in triggers a
-  split; the date only drives reminders.
+- *Why integer kobo?* Floats can't represent 0.10 exactly; integers can't drift. Rounding is down and
+  the leftover stays in the salary account.
+- *What if Render is asleep when a webhook arrives?* Flutterwave retries non-200 answers, and the
+  scheduler reconciles pending pay-ins and payouts and catches missed splits every 10 minutes.
+- *Why isn't the expected salary date a trigger?* The PRD says only a confirmed pay-in triggers a split;
+  the date drives reminders only.
+- *What changes when transfers are enabled?* Fund the Flutterwave test balance (v3) or add the v4 keys.
+  No code change. See the README payouts section.
+- *Run Now?* `POST /v1/splits/run-now/preview` then `/run-now` with an `Idempotency-Key`; it only uses
+  unallocated money and is recorded separately from automatic runs.
