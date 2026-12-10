@@ -174,6 +174,7 @@
           "Auth"
         ],
         "summary": "Verify email with the token from the email (FR-01)",
+        "description": "Send the verification code shown in the email (the same value as the link's `token=`). Using the same unexpired code again after it verified the account answers 200 and changes nothing; cancelled, expired or unknown codes answer 400 `invalid_token`.",
         "operationId": "verify_email_v1_auth_verify_email_post",
         "requestBody": {
           "required": true,
@@ -233,7 +234,7 @@
           "Auth"
         ],
         "summary": "Verify email by opening the link in the email",
-        "description": "The link in the verification email points here, so it works without a frontend.",
+        "description": "The link in the verification email points here, so it works without a frontend. Opening it uses the token (opening it again is still a harmless 200).",
         "operationId": "verify_email_link_v1_auth_verify_email_get",
         "parameters": [
           {

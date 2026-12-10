@@ -100,8 +100,11 @@ payment and one split → history, balances, dashboard → ledger integrity.
 python scripts/smoke_test.py --base-url https://paysplit-api-m3xg.onrender.com --email you+smoke1@gmail.com
 ```
 
-It pauses for you to paste the link from the verification email (use a new address each run; Gmail
-`+` addresses work). It reads `DIDIT_API_KEY`, `SMOKE_ADMIN_EMAIL`, `SMOKE_ADMIN_PASSWORD` and,
+It pauses for you to paste the **verification code** from the email (use a new address each run;
+Gmail `+` addresses work). **Copy, don't open**: opening the link in a browser uses the token. The
+script also accepts the full link, including Brevo's long click-tracking link (it follows the
+redirects itself and reads `token=` without opening the PaySplit page), and if the email was already
+verified it simply signs in. It reads `DIDIT_API_KEY`, `SMOKE_ADMIN_EMAIL`, `SMOKE_ADMIN_PASSWORD` and,
 optionally, `FLUTTERWAVE_SECRET_KEY` / `FLUTTERWAVE_SECRET_HASH` (for the replay) from your
 environment or `.env`; it asks for the admin login if missing and never prints secrets. A log
 without tokens is written to `smoke-test-<time>.log`. Afterwards,

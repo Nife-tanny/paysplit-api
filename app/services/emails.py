@@ -25,7 +25,9 @@ def _wrap_html(title: str, paragraphs: list[str]) -> str:
     )
 
 
-def verification_email(to_email: str, first_name: str, link: str, hours_valid: int) -> EmailMessage:
+def verification_email(to_email: str, first_name: str, link: str, hours_valid: int, code: str) -> EmailMessage:
+    """`code` is the token itself, shown as text too: email click tracking (Brevo) rewrites links
+    into long redirect URLs, but never plain text, so the code can always be copied."""
     name = escape(first_name)
     return EmailMessage(
         to_email=to_email,
@@ -34,7 +36,8 @@ def verification_email(to_email: str, first_name: str, link: str, hours_valid: i
         template="email_verification",
         text=(
             f"Hi {first_name},\n\nWelcome to PaySplit. Confirm your email address by opening this link:\n\n"
-            f"{link}\n\nThe link works once and expires in {hours_valid} hours. "
+            f"{link}\n\nOr paste this verification code where you're asked for it:\n\n{code}\n\n"
+            f"The link and code expire in {hours_valid} hours. "
             "If you didn't create a PaySplit account, you can ignore this email."
         ),
         html=_wrap_html(
@@ -44,7 +47,9 @@ def verification_email(to_email: str, first_name: str, link: str, hours_valid: i
                 "Welcome to PaySplit. Confirm your email address to continue setting up your account.",
                 f'<a href="{escape(link)}" style="background:#0f766e;color:#fff;padding:10px 18px;'
                 f'border-radius:6px;text-decoration:none">Verify my email</a>',
-                f"The link works once and expires in {hours_valid} hours.",
+                "Or paste this verification code where you're asked for it:",
+                f'<code style="font-size:13px;word-break:break-all">{escape(code)}</code>',
+                f"The link and code expire in {hours_valid} hours.",
                 "If you didn't create a PaySplit account, you can ignore this email.",
             ],
         ),

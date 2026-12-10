@@ -23,7 +23,7 @@ curl -s -X POST $BASE/v1/auth/signup -H 'content-type: application/json' \
   -d '{"first_name":"Ada","last_name":"Obi","email":"'$EMAIL'","password":"Str0ng-Passw0rd!","confirm_password":"Str0ng-Passw0rd!"}'
 # 202: always "check your email" (sign-up never reveals whether an email already has an account)
 
-# Paste the token from the email link (...verify-email?token=XXXX):
+# Paste the verification code from the email (or the token= part of its link; copy it, don't open it):
 curl -s -X POST $BASE/v1/auth/verify-email -H 'content-type: application/json' -d '{"token":"XXXX"}'
 
 curl -s -X POST $BASE/v1/auth/login -H 'content-type: application/json' \

@@ -19,7 +19,7 @@ user is already verified.
 
 Usage (from the repo root):
 
-    # first time: creates the account; you paste the link from the verification email
+    # first time: creates the account; you paste the code from the verification email
     python scripts/seed_demo.py --base-url https://paysplit-api-m3xg.onrender.com --email you+demo@gmail.com --signup
     # later runs (or an account you already verified)
     python scripts/seed_demo.py --base-url https://paysplit-api-m3xg.onrender.com --email you+demo@gmail.com
@@ -31,13 +31,19 @@ shown. Use a password you'll also use in the demo; it is never printed or logged
 import argparse
 import getpass
 import os
-import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # allow `python scripts/seed_demo.py`
 
-from scripts.smoke_test import DEMO_ACCOUNT, DEMO_BANK, Smoke, SmokeFailure, read_dotenv  # noqa: E402
+from scripts.smoke_test import (  # noqa: E402
+    DEMO_ACCOUNT,
+    DEMO_BANK,
+    Smoke,
+    SmokeFailure,
+    read_dotenv,
+    verify_and_sign_in,
+)
 
 WALLETS = (("Rent", "rent"), ("Car", "savings"), ("Emergency", "emergency"))
 RULES = (
@@ -62,10 +68,9 @@ def seed(api: Smoke, args: argparse.Namespace, password: str) -> None:
                 "confirm_password": password,
             },
         )
-        pasted = input("\nPaste the link (or token) from the verification email: ").strip()
-        match = re.search(r"token=([A-Za-z0-9_\-]+)", pasted)
-        api.call("POST", "/v1/auth/verify-email", json={"token": match.group(1) if match else pasted})
-    token = api.call("POST", "/v1/auth/login", json={"email": args.email, "password": password})["access_token"]
+        token = verify_and_sign_in(api, args.email, password)
+    else:
+        token = api.call("POST", "/v1/auth/login", json={"email": args.email, "password": password})["access_token"]
 
     me = api.call("GET", "/v1/me", token=token)
     if not (me.get("profile") or {}).get("completed"):

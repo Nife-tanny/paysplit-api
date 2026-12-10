@@ -23,7 +23,9 @@ Usage (from the repo root):
 
 What it needs (never typed into chat, never printed):
 - A NEW email address you can read (Gmail "+" addresses work: you+smoke2@gmail.com). The script
-  stops and asks you to paste the link or token from the verification email.
+  stops and asks for the verification CODE from the email (or the link, copied without opening it;
+  a click-tracking link is followed to find the token). If you already opened the link, that's
+  fine: the account is verified and the script signs in.
 - DIDIT_API_KEY (environment or .env) to force the Didit sandbox result. Sandbox only.
 - Admin credentials: SMOKE_ADMIN_EMAIL / SMOKE_ADMIN_PASSWORD (environment or .env), otherwise it
   asks (the password is read without being shown).
@@ -82,6 +84,48 @@ def read_dotenv() -> dict[str, str]:
 
 class SmokeFailure(Exception):
     pass
+
+
+def extract_token(pasted: str, client: httpx.Client | None = None) -> str:
+    """Get the verification token from what was pasted: the code, the plain link, or a tracking link.
+
+    Brevo's click tracking rewrites links in emails into long redirect URLs. For those we follow the
+    redirects ourselves WITHOUT opening the final PaySplit page, and read token= from the address.
+    """
+    pasted = pasted.strip().strip("<>\"'")
+    found = re.search(r"token=([A-Za-z0-9_\-]+)", pasted)
+    if found:
+        return found.group(1)
+    if not pasted.startswith("http"):
+        return pasted  # the verification code itself
+    url = pasted
+    client = client or httpx.Client(timeout=20)
+    for _ in range(6):
+        response = client.get(url, follow_redirects=False)
+        location = response.headers.get("location")
+        if not location:
+            break
+        found = re.search(r"token=([A-Za-z0-9_\-]+)", location)
+        if found:
+            return found.group(1)
+        url = str(response.url.join(location))
+    raise SmokeFailure(
+        "Couldn't find a token in that link (it looks like an email click-tracking link). "
+        "Paste the verification CODE from the email instead."
+    )
+
+
+def verify_and_sign_in(smoke: "Smoke", email: str, password: str) -> str:
+    """Ask for the email link or code, verify, sign in. Returns the access token."""
+    pasted = input("\nFrom the verification email, paste the CODE (or copy the link without opening it): ")
+    token = extract_token(pasted)
+    response = smoke.http.post("/v1/auth/verify-email", json={"token": token})
+    smoke.say(f"   POST   /v1/auth/verify-email -> {response.status_code}")
+    if response.status_code != 200:
+        # e.g. an older email's token. If the account is verified anyway, sign-in will work.
+        smoke.say(f"   verify answered {response.status_code}; trying to sign in anyway")
+    tokens = smoke.call("POST", "/v1/auth/login", json={"email": email, "password": password})
+    return tokens["access_token"]
 
 
 @dataclass
@@ -171,11 +215,7 @@ def run(smoke: Smoke, args: argparse.Namespace, env: dict[str, str]) -> None:
             "confirm_password": password,
         },
     )
-    pasted = input("\nOpen the verification email and paste the link (or just the token) here: ").strip()
-    match = re.search(r"token=([A-Za-z0-9_\-]+)", pasted)
-    smoke.call("POST", "/v1/auth/verify-email", json={"token": match.group(1) if match else pasted})
-    tokens = smoke.call("POST", "/v1/auth/login", json={"email": args.email, "password": password})
-    user = tokens["access_token"]
+    user = verify_and_sign_in(smoke, args.email, password)
     smoke.check("Signed in after verifying the email", bool(user))
 
     # 2. Profile (FR-03).
