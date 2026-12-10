@@ -19,6 +19,7 @@ Render's free plan sleeps after 15 idle minutes, so the first call can take abou
 | Read the spec | [`docs/openapi.json`](docs/openapi.json) (same as `/openapi.json`; regenerate with `python scripts/export_api_docs.py`) |
 | See it work end to end | `python scripts/smoke_test.py` ([below](#smoke-test-against-the-live-api)) |
 | Understand the design | [Approach](#approach) below, then [`docs/decisions.md`](docs/decisions.md) (every decision, why, alternatives) |
+| See what the sandboxes block | [Payouts: what works live and what's blocked](#payouts-what-works-live-and-whats-blocked) |
 | Watch the demo | [`docs/demo-script.md`](docs/demo-script.md) (what the 3–5 minute demo shows) |
 
 All stages of the plan are built: auth and sessions, double-entry ledger and wallets, profile + KYC
@@ -227,14 +228,112 @@ render.yaml            Render deploy config
 Step-by-step Render guide: [`docs/deploy-render.md`](docs/deploy-render.md).
 Testing webhooks on your laptop with ngrok: [`docs/local-webhooks.md`](docs/local-webhooks.md).
 
+## Payouts: what works live and what's blocked
+
+**Short version:** salary pay-ins, splits, wallets, the ledger, retries and refunds all run live
+against real sandboxes. The one thing no sandbox would do for us is actually send a transfer to a
+beneficiary's bank account. Three providers/routes were tried; each refused for an account reason,
+not a code reason. PaySplit sends the real transfer call, records the refusal, retries, and then
+returns the money to the salary account. The success path is proven by automated tests.
+
+### What works live (https://paysplit-api-m3xg.onrender.com)
+
+Checked with `scripts/smoke_test.py` against the live API on Dec 10, 2026 (18 of 18 checks passed)
+and `scripts/webhook_report.py` (0 problems: each payment counted once, split once).
+
+| Part | Live? | Proof |
+|---|---|---|
+| Salary account (Flutterwave static virtual account) | Yes | Created per verified user |
+| Salary pay-in (Flutterwave test charge + `charge.completed` webhook) | Yes | Credited once, after Flutterwave's verify API confirms it |
+| Webhook replay (Flutterwave `resend-hook`, plus a signed copy) | Yes | Answered `duplicate`: still one payment, one split |
+| Automatic split (wallets, skipped fixed rule, leftover in salary) | Yes | Matches the PRD example amount for amount |
+| Wallet allocations (internal ledger pots) | Yes | No bank transfer needed, settle instantly |
+| Beneficiary account-name lookup | Yes | Flutterwave, Paystack fallback, "name unverified" if both fail |
+| Transfer call to Flutterwave, retries, refund | Yes | 3 attempts refused, money reversed to salary, split shows **Partially Completed**, "transfer failed" email received |
+| Ledger integrity after all of the above | Yes | `GET /v1/admin/ledger/integrity` balances |
+| A transfer actually reaching a bank account | **No** | Refused by the sandbox (below); success path covered by tests |
+
+### The three attempts
+
+1. **Paystack (test mode), Dec 9.** Nife's account is a "starter" (unregistered) business, and
+   Paystack refuses both features we need, even in test mode.
+   - Transfers: `POST /transfer` → **HTTP 400**
+     ```json
+     {"status": false, "message": "You cannot initiate third party payouts as a starter business", "meta": {"nextStep": "You'll need to upgrade your business to a Registered Business."}, "type": "api_error", "code": "transfer_unavailable"}
+     ```
+   - Salary virtual accounts: `POST /dedicated_account` → **HTTP 403**
+     ```json
+     {"status": false, "message": "Dedicated NUBAN is not available for your business", "meta": {"nextStep": "You can send us an email at support@paystack.com to make a request for the service"}, "type": "api_error", "code": "feature_unavailable"}
+     ```
+2. **Flutterwave v3 (test mode), Dec 9.** Virtual accounts, pay-ins and lookups work. Transfers
+   were first refused for IP whitelisting (`400 Please enable IP Whitelisting`), fixed by sending
+   transfer calls through the Fixie proxy's two fixed IPs. After that, every transfer is refused:
+   ```
+   POST https://api.flutterwave.com/v3/transfers
+   HTTP 400
+   {"status": "error", "message": "merchant is not enabled to make transfers.", "data": null}
+   ```
+   This is a setting on the Flutterwave account. Nife emailed Flutterwave support to enable test
+   transfers; no reply by the Dec 10 deadline.
+3. **Flutterwave v4 developer sandbox, Dec 9–10.** Built in as a second route
+   (`FLUTTERWAVE_PAYOUT_API=v4`, adapter `app/providers/flutterwave_v4.py`). We could not get
+   keys: the signup page shows **"couldn't load signup step"**, and login loops on **"Please
+   re-authenticate to continue"**, in incognito, Chrome and Edge.
+
+Why not a fake provider: the brief requires real sandbox integrations. A fake that "succeeds" would
+make a green demo that proves nothing about Flutterwave.
+
+### What happens to a refused transfer (what you see live)
+
+1. The payout is written down **before** the call, with our reference (`psout_...`) and attempt 1.
+2. Flutterwave's clear refusal means nothing was created, so attempt 1 is recorded as `failed`
+   (`rejected_by_provider`, with Flutterwave's message). `GET /v1/payouts/{id}` shows every attempt.
+3. It is retried twice with new references (`..._r2`, `..._r3`), at least 1 and then 3 minutes
+   apart (live, on the next scheduler ticks, every 10 minutes). The user gets a "retrying" notice.
+4. After the third refusal the money goes back to the salary account as a **new reversal entry**
+   (entries are never edited), the split shows **Partially Completed**, the user gets the mandatory
+   "transfer failed" email, and the ledger still balances.
+
+### How the success path is proven without a live transfer
+
+`tests/test_payout_success_path.py` runs the real split engine, payout worker, ledger and webhook
+route through the **real Flutterwave v3 and v4 adapters**. Only the network is replaced (by
+`httpx.MockTransport` answering in Flutterwave's documented format). For both v3 and v4 it covers
+the three ways a success can arrive:
+
+- the transfer call itself answers `SUCCESSFUL`;
+- a signed webhook arrives, PaySplit asks Flutterwave (the body is never trusted), and Flutterwave
+  confirms `SUCCESSFUL`; a repeat of that webhook is answered `duplicate`;
+- no webhook ever comes, and the scheduler's status check (reconciliation) finds `SUCCESSFUL`.
+
+Each test checks the same result: payout `success` with Flutterwave's transfer id and fee recorded,
+split run `successful`, salary account down by exactly the beneficiary's share, ledger balanced, one
+`payout.succeeded` audit entry and one receipt notification. One more test shows a signed webhook
+that *says* successful is not believed until Flutterwave's API agrees. Older tests cover the rest:
+`tests/test_payouts.py` (retries, timeouts, never paying twice, concurrent workers, statuses never
+moving backwards), `tests/test_flutterwave_transfers.py` and `tests/test_flutterwave_v4_payouts.py`.
+
+### What changes once transfers are enabled (no code change)
+
+- **Flutterwave v3** (when support enables test transfers):
+  1. Fund the test balance: Flutterwave dashboard (Test mode) > Balances > Top up > Pay with Bank,
+     account `0690000031`, OTP `12345`. (Pay-ins credited in test mode don't settle into it.)
+  2. Nothing else: `FLUTTERWAVE_PAYOUT_API=v3` is the default, and `FIXIE_URL` and the two
+     whitelisted IPs are already set on Render.
+- **Flutterwave v4** (if the sandbox signup starts working): on Render set
+  `FLUTTERWAVE_PAYOUT_API=v4`, `FLUTTERWAVE_V4_CLIENT_ID`, `FLUTTERWAVE_V4_CLIENT_SECRET` and
+  `FLUTTERWAVE_V4_SECRET_HASH`; point the v4 dashboard's webhook at `/webhooks/flutterwave`; whitelist
+  the Fixie IPs there (or set `FLUTTERWAVE_V4_USE_PROXY=false` if v4 doesn't whitelist).
+- Then check the route with `python scripts/sandbox_check.py flutterwave` (or `flutterwave_v4`),
+  and the next split's pending beneficiary payout settles by itself.
+- **In production**: a registered business account (which also unblocks Paystack), and live keys.
+  Test-mode helpers (`FLUTTERWAVE_TEST_TRANSFER_MOCK`, `SANDBOX_TEST_NIN`) are ignored with live keys.
+
 ## Known limitations
 
-- **Live transfers to beneficiaries (as of Dec 9):** Flutterwave's v3 test account refuses
-  transfers (`HTTP 400 "merchant is not enabled to make transfers."`, an account setting; a support
-  request is open). PaySplit records each attempt, retries twice with new references, then returns
-  the money to the salary account with a reversal entry, and the ledger still balances. A v4
-  developer-sandbox route exists behind `FLUTTERWAVE_PAYOUT_API`. The success path is covered by
-  tests that play Flutterwave's documented answers. Details: [`docs/payouts.md`](docs/payouts.md).
+- **Live transfers to beneficiaries are refused by every sandbox we could get.** Everything else in the
+  money flow runs live. Full details, the exact errors and what changes once transfers are enabled:
+  [Payouts: what works live and what's blocked](#payouts-what-works-live-and-whats-blocked).
 - **Didit sandbox simulation returns no BVN/NIN**, which Flutterwave needs for a virtual account, so
   with test keys only an opt-in `SANDBOX_TEST_NIN` is used and labelled `sandbox_identity: true`.
   Live keys never use it.
