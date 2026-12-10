@@ -13,6 +13,8 @@ Scope and the Backend role brief.
 [OpenAPI JSON](https://paysplit-api-m3xg.onrender.com/openapi.json) · [health](https://paysplit-api-m3xg.onrender.com/health)).
 Render's free plan sleeps after 15 idle minutes, so the first call can take about a minute.
 
+**Demo video:** [watch on Google Drive](https://drive.google.com/file/d/1zOMxTfebKU2pTPfjGtDto96IthioDewv/view?usp=sharing).
+
 | You want to... | Go to |
 |---|---|
 | Try the API | [`docs/api-examples.md`](docs/api-examples.md) (curl, the main flow) or the Postman collection [`docs/postman/PaySplit.postman_collection.json`](docs/postman/PaySplit.postman_collection.json) |
@@ -20,7 +22,7 @@ Render's free plan sleeps after 15 idle minutes, so the first call can take abou
 | See it work end to end | `python scripts/smoke_test.py` ([below](#smoke-test-against-the-live-api)) |
 | Understand the design | [Approach](#approach) below, then [`docs/decisions.md`](docs/decisions.md) (every decision, why, alternatives) |
 | See what the sandboxes block | [Payouts: what works live and what's blocked](#payouts-what-works-live-and-whats-blocked) |
-| Watch the demo | [`docs/demo-script.md`](docs/demo-script.md) (what the 3–5 minute demo shows) |
+| Watch the demo | [the demo video](https://drive.google.com/file/d/1zOMxTfebKU2pTPfjGtDto96IthioDewv/view?usp=sharing), and [`docs/demo-script.md`](docs/demo-script.md) (what it shows, step by step) |
 
 All stages of the plan are built: auth and sessions, double-entry ledger and wallets, profile + KYC
 (Didit), beneficiaries and split rules, Flutterwave salary account and verified pay-ins, split engine
