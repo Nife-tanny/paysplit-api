@@ -17,6 +17,8 @@
 # Passwords: typed (hidden), or put in .env to skip typing: SEED_DEMO_PASSWORD, SMOKE_ADMIN_EMAIL,
 # SMOKE_ADMIN_PASSWORD, DEMO_SMOKE2_PASSWORD, DEMO_SMOKE3_PASSWORD. Leave one blank to skip it.
 # Access tokens last 15 minutes: run this again right before you record (about 10 seconds).
+# AUTH, ADMIN, AUTH_B and AUTH_R are WHOLE headers: use them as  curl -H "$AUTH" ...
+# (not "Authorization: Bearer $AUTH", which would say "Bearer" twice).
 
 export BASE="https://paysplit-api-m3xg.onrender.com"
 DEMO_EMAIL="nifetanny+demo@gmail.com"
@@ -24,7 +26,7 @@ SMOKE2_EMAIL="nueltanny+smoke2@gmail.com"
 SMOKE3_EMAIL="nifetanny+smoke3@gmail.com"
 
 # Value of KEY from .env (empty if missing). Never printed.
-_demo_dotenv() { [ -f .env ] && grep -E "^$1=" .env | tail -n 1 | cut -d= -f2- | sed -e 's/^["'\'']//' -e 's/["'\'']$//'; }
+_demo_dotenv() { [ -f .env ] && grep -E "^$1=" .env | tail -n 1 | tr -d '\r' | cut -d= -f2- | sed -e 's/^["'\'']//' -e 's/["'\'']$//'; }
 
 # Hidden prompt unless .env already has it. Result in the variable named by $3.
 _demo_secret() {
@@ -70,7 +72,7 @@ echo "Signing in and collecting ids..." >&2
 eval "$(DEMO_PW="$_DEMO_PW" ADMIN_EMAIL="$_DEMO_ADMIN_EMAIL" ADMIN_PW="$_DEMO_ADMIN_PW" \
   SMOKE2_PW="$_DEMO_S2_PW" SMOKE3_PW="$_DEMO_S3_PW" \
   python scripts/demo_env.py --base-url "$BASE" --demo-email "$DEMO_EMAIL" \
-  --smoke2-email "$SMOKE2_EMAIL" --smoke3-email "$SMOKE3_EMAIL")"
+  --smoke2-email "$SMOKE2_EMAIL" --smoke3-email "$SMOKE3_EMAIL" | tr -d '\r')"
 
 # Forget the passwords now that the tokens exist.
 unset _DEMO_PW _DEMO_ADMIN_PW _DEMO_S2_PW _DEMO_S3_PW _DEMO_ADMIN_EMAIL _demo_answer
@@ -83,3 +85,4 @@ for _demo_var in BASE AUTH ADMIN AUTH_B AUTH_R DEMO_USER_ID WALLET_ID RENT_WALLE
   if [ -n "${!_demo_var}" ]; then echo "   set      $_demo_var" >&2; else echo "   NOT SET  $_demo_var" >&2; fi
 done
 unset _demo_var
+echo "Use the tokens as whole headers, e.g.  curl -s \$BASE/v1/me -H \"\$AUTH\"" >&2

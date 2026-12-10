@@ -12,7 +12,7 @@ Passwords come from these environment variables (set by demo_env.sh from your ty
 A sign-in that fails is reported and skipped; the others still work.
 
 Variables it sets (all values in single quotes, so the shell takes them literally):
-  AUTH, ADMIN, AUTH_B, AUTH_R          "Authorization: Bearer <token>" headers for curl -H
+  AUTH, ADMIN, AUTH_B, AUTH_R          whole headers ("Authorization: Bearer <token>"): curl -H "$AUTH"
   DEMO_USER_ID                         the demo user (for the admin pay-in)
   RENT_WALLET_ID, CAR_WALLET_ID, EMERGENCY_WALLET_ID, WALLET_ID (= Rent, for the 404 check)
   MUM_BENEFICIARY_ID
@@ -79,6 +79,11 @@ def main() -> int:
     parser.add_argument("--smoke3-email", required=True)
     args = parser.parse_args()
     env = os.environ
+    # Windows writes "\r\n" line endings to a pipe; bash would keep the "\r" inside every value and
+    # break the tokens and URLs. Write plain "\n" instead (demo_env.sh also strips "\r" to be safe).
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(newline="\n")
 
     with httpx.Client(base_url=args.base_url.rstrip("/"), timeout=90) as client:
         # 1. Demo user + the ids the demo script uses.
