@@ -88,6 +88,27 @@ class Settings(BaseSettings):
     # (fails after ~1 minute), none -> no suffix. Ignored with a live key.
     flutterwave_test_transfer_mock: Literal["success", "failure", "none"] = "success"
 
+    # Which Flutterwave API sends PAYOUTS (Dec 9, see decisions.md). v3 = the same test account as
+    # salary accounts and pay-ins (needs Flutterwave to enable transfers on it). v4 = Flutterwave's
+    # separate v4 developer sandbox, whose mock transfers are driven by the X-Scenario-Key header.
+    # Salary accounts, pay-ins and lookups always stay on v3.
+    flutterwave_payout_api: Literal["v3", "v4"] = "v3"
+    # v4 developer sandbox credentials (its dashboard > API Credentials). Only used when
+    # FLUTTERWAVE_PAYOUT_API=v4. The client id + secret are swapped for a 10-minute access token.
+    flutterwave_v4_client_id: SecretStr | None = None
+    flutterwave_v4_client_secret: SecretStr | None = None
+    # Shown next to the v4 credentials; not needed for bank payouts (kept so the set is complete).
+    flutterwave_v4_encryption_key: SecretStr | None = None
+    # The secret hash typed in the v4 dashboard's webhook settings. v4 signs each webhook body with
+    # it (HMAC-SHA256, base64) in the flutterwave-signature header.
+    flutterwave_v4_secret_hash: SecretStr | None = None
+    flutterwave_v4_base_url: str = "https://developersandbox-api.flutterwave.com"
+    flutterwave_v4_token_url: str = "https://idp.flutterwave.com/realms/flutterwave/protocol/openid-connect/token"  # noqa: S105 (a URL)
+    # True (default) keeps Nife's stage 7 rule: v4 transfer + status calls go through Fixie too, and
+    # are refused if FIXIE_URL is missing. Set false ONLY if the v4 sandbox turns out to have no IP
+    # whitelisting (then the calls go direct and save Fixie's 500 requests/month).
+    flutterwave_v4_use_proxy: bool = True
+
     # Who answers "whose account is this?" for beneficiaries (FR-12), and who is asked when
     # the first one can't answer. Nife's decision (stage 4): Flutterwave first, Paystack fallback.
     account_lookup_provider: Literal["paystack", "flutterwave"] = "flutterwave"
@@ -139,6 +160,10 @@ class Settings(BaseSettings):
         "flutterwave_secret_hash",
         "sandbox_test_nin",
         "fixie_url",
+        "flutterwave_v4_client_id",
+        "flutterwave_v4_client_secret",
+        "flutterwave_v4_encryption_key",
+        "flutterwave_v4_secret_hash",
         "didit_api_key",
         "didit_workflow_id",
         "didit_webhook_secret",

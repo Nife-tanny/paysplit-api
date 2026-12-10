@@ -2,3 +2,5 @@
 -r requirements.txt
 pytest==9.2.0
 ruff==0.17.6
+# scripts/sandbox_check.py reads .env itself (also installed by uvicorn[standard])
+python-dotenv==1.2.3

@@ -57,6 +57,17 @@ services:
       # Test keys only: success | failure | none (what Flutterwave's mock does with a test transfer).
       - key: FLUTTERWAVE_TEST_TRANSFER_MOCK
         value: success
+      # Which Flutterwave API sends payouts: v3 (same test account) or v4 (separate v4 developer sandbox).
+      - key: FLUTTERWAVE_PAYOUT_API
+        value: v3
+      - key: FLUTTERWAVE_V4_CLIENT_ID
+        sync: false
+      - key: FLUTTERWAVE_V4_CLIENT_SECRET
+        sync: false
+      - key: FLUTTERWAVE_V4_ENCRYPTION_KEY
+        sync: false
+      - key: FLUTTERWAVE_V4_SECRET_HASH
+        sync: false
       - key: ACCOUNT_LOOKUP_PROVIDER
         value: flutterwave
       - key: ACCOUNT_LOOKUP_FALLBACK

@@ -62,6 +62,38 @@ it in test mode only, from `FLUTTERWAVE_TEST_TRANSFER_MOCK`: `success` -> `_PMCK
 ~1 minute), `failure` -> `_PMCK_ST_FDU_1` (fails after ~1 minute), `none` -> no suffix. Webhooks carry
 the suffixed reference; the adapter strips it. Demo account: Access Bank `044` / `0690000031`.
 
+## Two routes for payouts: v3 or v4 (Dec 9)
+`FLUTTERWAVE_PAYOUT_API` picks which Flutterwave API sends transfers. Salary accounts, pay-ins and
+name lookups always use v3. The provider name stays `flutterwave`, so the worker, ledger, webhooks
+and history are identical on both routes; only `app/providers/flutterwave_v4.py` knows the difference.
+
+| | `v3` (default) | `v4` |
+|---|---|---|
+| Account | the same Flutterwave test account as pay-ins | a separate v4 developer-sandbox account |
+| Login | secret key | client id + secret, swapped for a 10-minute token (cached) |
+| Test outcome | reference suffix `_PMCKDU_1` / `_PMCK_ST_FDU_1` | `X-Scenario-Key: scenario:successful` / `scenario:insufficient_balance` |
+| Endpoint | `POST /v3/transfers` | `POST /direct-transfers` (bank details inline) |
+| Same reference twice | refused as a duplicate | `X-Idempotency-Key` (from our reference) returns the first transfer |
+| Status by reference | `GET /transfers?reference=` | lists recent transfers, exact match (no lookup by reference exists) |
+| Reference format | ours as is | `_` becomes `-` (v4 allows letters, digits, hyphens; 6-42 long) |
+| Webhook | `verif-hash` header = the secret hash | `flutterwave-signature` = base64 HMAC-SHA256 of the body |
+| Proxy | Fixie, always | Fixie by default (`FLUTTERWAVE_V4_USE_PROXY=true`) |
+
+Status on Dec 9: v3 answers `400 merchant is not enabled to make transfers.` (Nife asked Flutterwave
+support to enable it). The v4 sandbox signup page doesn't load yet. Check either route with
+`python scripts/sandbox_check.py flutterwave` or `... flutterwave_v4`.
+
+**Is it a mock?** No. The scenario header and the reference suffix are Flutterwave's own sandbox
+features: the request still goes to Flutterwave, is validated, gets a real transfer id and fires a
+real webhook. Only the bank at the end is simulated, which is what any payments sandbox does.
+
+**Test balance**: v3 test transfers spend the test **available** balance, which is ₦0 (pay-ins show up
+in the ledger balance, about ₦510k, but are not settled into the available balance). Top it up in
+the dashboard: Test mode > **Balances** > **Top up** > NGN > **Pay with Bank** > Access Bank test
+account `0690000031`, OTP `12345`. This doesn't fix "not enabled to make transfers"; both are needed.
+The v4 sandbox simulates the balance check with scenarios (`insufficient_balance` is one), so it
+should need no funding. That is unconfirmed until the first v4 call.
+
 ## Endpoints
 | What | Endpoint |
 |---|---|
