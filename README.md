@@ -313,7 +313,7 @@ that *says* successful is not believed until Flutterwave's API agrees. Older tes
 `tests/test_payouts.py` (retries, timeouts, never paying twice, concurrent workers, statuses never
 moving backwards), `tests/test_flutterwave_transfers.py` and `tests/test_flutterwave_v4_payouts.py`.
 
-### What changes once transfers are enabled (no code change)
+### What changes once transfers are enabled
 
 - **Flutterwave v3** (when support enables test transfers):
   1. Fund the test balance: Flutterwave dashboard (Test mode) > Balances > Top up > Pay with Bank,
@@ -324,6 +324,9 @@ moving backwards), `tests/test_flutterwave_transfers.py` and `tests/test_flutter
   `FLUTTERWAVE_PAYOUT_API=v4`, `FLUTTERWAVE_V4_CLIENT_ID`, `FLUTTERWAVE_V4_CLIENT_SECRET` and
   `FLUTTERWAVE_V4_SECRET_HASH`; point the v4 dashboard's webhook at `/webhooks/flutterwave`; whitelist
   the Fixie IPs there (or set `FLUTTERWAVE_V4_USE_PROXY=false` if v4 doesn't whitelist).
+  The v4 adapter (`app/providers/flutterwave_v4.py`) is built and tested against Flutterwave's
+  documented answers, but has never run against the real v4 API (no keys), so the first real calls may
+  need small fixes.
 - Then check the route with `python scripts/sandbox_check.py flutterwave` (or `flutterwave_v4`),
   and the next split's pending beneficiary payout settles by itself.
 - **In production**: a registered business account (which also unblocks Paystack), and live keys.

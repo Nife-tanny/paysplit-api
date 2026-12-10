@@ -134,7 +134,10 @@ Switch to the rehearsal user (`AUTH_R`).
   scheduler reconciles pending pay-ins and payouts and catches missed splits every 10 minutes.
 - *Why isn't the expected salary date a trigger?* The PRD says only a confirmed pay-in triggers a split;
   the date drives reminders only.
-- *What changes when transfers are enabled?* Fund the Flutterwave test balance (v3) or add the v4 keys.
-  No code change. See the README payouts section.
+- *What changes when transfers are enabled?* v3: Flutterwave enables test transfers, I fund the test
+  balance, no code change. v4: the adapter is already built (`app/providers/flutterwave_v4.py`, switched
+  on with `FLUTTERWAVE_PAYOUT_API=v4`) and unit-tested against Flutterwave's documented answers, but it
+  has never run against the real v4 API because I couldn't get keys, so expect small fixes once it does.
+  See the README payouts section.
 - *Run Now?* `POST /v1/splits/run-now/preview` then `/run-now` with an `Idempotency-Key`; it only uses
   unallocated money and is recorded separately from automatic runs.
