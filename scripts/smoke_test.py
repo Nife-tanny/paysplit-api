@@ -75,11 +75,19 @@ def read_dotenv() -> dict[str, str]:
     values: dict[str, str] = {}
     path = Path(".env")
     if path.exists():
-        for line in path.read_text().splitlines():
+        for line in path.read_text(encoding="utf-8").splitlines():
             if "=" in line and not line.lstrip().startswith("#"):
                 key, _, value = line.partition("=")
                 values[key.strip()] = value.strip().strip('"').strip("'")
     return values
+
+
+def make_console_safe() -> None:
+    """Never crash on printing: a Windows console (cp1252) can't show "₦", so show "?" instead."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)  # missing when output is captured
+        if reconfigure is not None:
+            reconfigure(errors="replace")
 
 
 class SmokeFailure(Exception):
@@ -136,7 +144,8 @@ class Smoke:
 
     def __post_init__(self) -> None:
         self.http = httpx.Client(base_url=self.base_url, timeout=60)
-        self.log = self.log_path.open("w")
+        # UTF-8 explicitly: on Windows the default is cp1252, which has no "₦" and crashed the log.
+        self.log = self.log_path.open("w", encoding="utf-8")
 
     def say(self, line: str) -> None:
         print(line)
@@ -445,6 +454,7 @@ def main() -> int:
     parser.add_argument("--base-url", required=True, help="e.g. https://paysplit-api-m3xg.onrender.com")
     parser.add_argument("--email", required=True, help="a NEW address you can read (e.g. you+smoke3@gmail.com)")
     args = parser.parse_args()
+    make_console_safe()
     env = read_dotenv() | {k: v for k, v in os.environ.items() if k in NEEDED_SETTINGS}
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     smoke = Smoke(args.base_url.rstrip("/"), Path(f"smoke-test-{stamp}.log"))

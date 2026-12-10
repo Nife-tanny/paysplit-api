@@ -21,7 +21,7 @@ from pathlib import Path
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from smoke_test import read_dotenv  # noqa: E402
+from smoke_test import make_console_safe, read_dotenv  # noqa: E402
 
 TICK_JOB = "missed_splits"  # runs on every tick, so its runs are a heartbeat
 
@@ -42,6 +42,7 @@ def main() -> int:
     parser.add_argument("--base-url", default="https://paysplit-api-m3xg.onrender.com")
     parser.add_argument("--hours", type=float, default=2.0, help="how far back to look (default 2)")
     args = parser.parse_args()
+    make_console_safe()
 
     dotenv = read_dotenv()
     email = setting("SMOKE_ADMIN_EMAIL", dotenv)

@@ -41,6 +41,7 @@ from scripts.smoke_test import (  # noqa: E402
     DEMO_BANK,
     Smoke,
     SmokeFailure,
+    make_console_safe,
     read_dotenv,
     verify_and_sign_in,
 )
@@ -120,6 +121,7 @@ def main() -> int:
     parser.add_argument("--signup", action="store_true", help="create the account first (asks for the email link)")
     parser.add_argument("--activate", action="store_true", help="activate the rules (user must be verified)")
     args = parser.parse_args()
+    make_console_safe()
     password = (
         os.environ.get("SEED_DEMO_PASSWORD")
         or read_dotenv().get("SEED_DEMO_PASSWORD")
