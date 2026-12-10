@@ -20,7 +20,7 @@ I didn't use Go, though I know the basics, because auth, ORM and migrations woul
 - I used Neon because it's free hosted Postgres in the same AWS region as the Render service, so queries are fast. I didn't use Render's free Postgres because it expires after a while.
 - SQLAlchemy 2: the standard Python ORM. I used sync code because it's easier to read and explain than async, and FastAPI runs it in a thread pool.
 - Alembic migrations: versioned scripts that change the database structure so every environment has the same schema. They run when the app starts because Render's free plan has no predeploy step.
-- Money is stored as whole kobo, never floats, so totals always add up. Rejected: decimals, because floats can't store values like 0.1 exactly.
+- Money is stored as whole kobo, never floats, so totals always add up. Rejected: floats, because floats can't store values like 0.1 exactly.
 
 ## Hosting and scheduling
 
@@ -28,7 +28,7 @@ I used Render because it runs a normal long-lived Python server, which webhooks 
 
 GitHub Actions cron was the first trigger, but GitHub never ran it on schedule. I switched to cron-job.org. I enabled POST tick and GET /health every ten minutes.
 
-Fixie: a free static outbound IP, because Flutterwave wants known IPs and Render's IPs change. I chose Fixie's free plan over QuotaGuard.
+Fixie: a free static outbound IP, because Flutterwave wants known IPs and Render's free plan has no fixed outbound IP, only shared ranges that Flutterwave's whitelist won't accept. I chose Fixie's free plan over QuotaGuard.
 
 GitHub Actions (CI): runs the whole test suite on every push, so a broken PR shows up before I merge it.
 
@@ -70,4 +70,3 @@ I used Brevo because of the free tier, and it sends over an HTTPS API. I didn't 
 - Turn on real transfers once Flutterwave enables them (v3 needs only a funded balance, no code change).
 - A paid host that doesn't sleep, and a proper job queue instead of a 10-minute cron.
 - MFA for users and admins.
-- The wallet → salary account move (FR-11).
